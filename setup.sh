@@ -1,24 +1,7 @@
+
 #!/usr/bin/env bash
 
 action() {
-    # Sets up environment variables to use in code and runs a minimal software setup based on conda.
-    # Variables start with "TN_" (from TautauNn). When they are already set before this setup is
-    # invoked, they are not overwritten, meaning that e.g. software install directories can be set
-    # beforehand to a location of your choice. Example:
-    #
-    #   > TN_DATA_DIR=/my/personal/data_directory source setup.sh
-    #
-    # Variables defined by the setup:
-    #   TN_DIR
-    #       The absolute directory of the repository. Used to infer file locations relative to it.
-    #   TN_DATA
-    #       The main data directory where outputs, software, etc can be stored in. Internally, this
-    #       serves as a default for e.g. $TN_SOFTWARE_DIR or $TN_CONDA_DIR.
-    #   TN_SOFTWARE_DIR
-    #       The directory where general software is installed.
-    #   TN_CONDA_DIR
-    #       The directory where conda and conda envs are installed.
-
     #
     # prepare local variables
     #
@@ -28,143 +11,161 @@ action() {
     local this_dir="$( cd "$( dirname "${this_file}" )" && pwd )"
     local micromamba_url="https://micro.mamba.pm/api/micromamba/linux-64/latest"
     local pyv="3.11"
-    local user_name="$( whoami )"
     local remote_env="$( [ -z "${TN_REMOTE_ENV}" ] && echo "false" || echo "true" )"
     local local_env="$( [ ! -z "${TN_REMOTE_ENV}" ] && echo "false" || echo "true" )"
 
 
     #
-    # host and user depdenent variables
+    # host and user dependent variables
     #
 
     local host_matched="false"
-    if [[ "$( hostname )" = *.desy.de ]]; then
-        local on_maxwell="$( [[ "$( hostname )" = max-*.desy.de ]] && echo "true" || echo "false" )"
-        local env_suffix="$( ${on_maxwell} && echo "maxwell" || echo "naf" )"
-        export TN_DATA_DIR="/data/dust/user/${user_name}/taunn_data"
-        export TN_SOFTWARE_DIR="${TN_DATA_DIR}/software_${env_suffix}"
-        export TN_REG_MODEL_DIR="/data/dust/user/riegerma/taunn_data/reg_models"
-        export TN_STORE_DIR_TOBI="/data/dust/user/kramerto/taunn_data/store"
-        export TN_STORE_DIR_MARCEL="/data/dust/user/riegerma/taunn_data/store"
-        export TN_SKIMS_2016APV="/data/dust/user/kramerto/hbt_resonant_run2/HHSkims/SKIMS_UL16APV_20Feb25"
-        export TN_SKIMS_2016="/data/dust/user/kramerto/hbt_resonant_run2/HHSkims/SKIMS_UL16_25Feb25"
-        export TN_SKIMS_2017="/data/dust/user/kramerto/hbt_resonant_run2/HHSkims/SKIMS_UL17_uhh_2017_v9_22Jan25"
-        export TN_SKIMS_2018="/data/dust/user/kramerto/hbt_resonant_run2/HHSkims/SKIMS_UL18_uhh_2018_v9_03Feb25"
-        # naf
-        export TN_HTCONDOR_FLAVOR="naf"
-        # maxwell
-        export TN_SLURM_FLAVOR="maxwell"
-        export TN_SLURM_PARTITION="allgpu"
-        host_matched="true"
-    elif [[ "$( hostname )" = *.cern.ch ]]; then
+    local host_name="$( hostname -f 2>/dev/null || hostname )"
+
+    if [[ "${host_name}" == *.cern.ch ]] || [[ "${host_name}" == lxplus* ]]; then
         # lxplus
-        #export TN_DATA_DIR="/eos/cms/store/group/phys_higgs/HHbbtautau/fbilandz/taunn_data"
-        #export TN_SOFTWARE_DIR="${TN_DATA_DIR}/software_lxplus"
+
         export TN_DATA_DIR="${TN_DATA_DIR:-${this_dir}/data}"
         export TN_SOFTWARE_DIR="${TN_SOFTWARE_DIR:-${TN_DATA_DIR}/software}"
+
         export TN_REG_MODEL_DIR=""
         export TN_STORE_DIR_TOBI=""
-        #export TN_SKIMS_2016APV="/eos/user/l/lportale/hhbbtautau/skims/SKIMS_UL16APV"
-        #export TN_SKIMS_2016="/eos/user/l/lportale/hhbbtautau/skims/SKIMS_UL16"
-        #export TN_SKIMS_2017="/eos/user/l/lportale/hhbbtautau/skims/SKIMS_UL17"
-        #export TN_SKIMS_2018="/eos/user/l/lportale/hhbbtautau/skims/SKIMS_UL18"
+
         export TN_SKIMS_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_preEE"
         export TN_SKIMS_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_postEE"
         export TN_SKIMS_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_preBPix"
         export TN_SKIMS_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_postBPix"
         export TN_SKIMS_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2024_fullYear"
+
         export PRECOUNTER_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_preEE"
         export PRECOUNTER_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_postEE"
         export PRECOUNTER_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_preBPix"
         export PRECOUNTER_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_postBPix"
         export PRECOUNTER_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2024_fullYear"
+
         export TN_HTCONDOR_FLAVOR="cern"
+
         host_matched="true"
     fi
-    export TN_DATACARD_CACHE_DIR="${TN_DATACARD_CACHE_DIR:-${TN_DATA_DIR}/datacard_cache}"
 
-    # complain when in a remote env and none of the above host patterns matched
+
+    # complain when in a remote env and no host pattern matched
+
     if ! ${host_matched}; then
-        echo "no host pattern matched for host '$( hostname )'"
+        echo "no host pattern matched for host '${host_name}'"
+
         if [ ! -z "${TN_REMOTE_ENV}" ]; then
             >&2 echo "pattern match required in remote env '${TN_REMOTE_ENV}', stopping setup"
-            return "1"
+            return 1
         fi
     fi
 
 
     #
     # global variables
-    # (TN = TautauNn)
     #
 
-    # start exporting variables, potentially giving priority to already exported ones
     export TN_DIR="${this_dir}"
     export TN_DATA_DIR="${TN_DATA_DIR:-${TN_DIR}/data}"
     export TN_STORE_DIR="${TN_STORE_DIR:-${TN_DATA_DIR}/store}"
     export TN_SOFTWARE_DIR="${TN_SOFTWARE_DIR:-${TN_DATA_DIR}/software}"
     export TN_CONDA_DIR="${TN_CONDA_DIR:-${TN_SOFTWARE_DIR}/conda}"
     export TN_JOB_DIR="${TN_JOB_DIR:-${TN_DATA_DIR}/jobs}"
+    export TN_DATACARD_CACHE_DIR="${TN_DATACARD_CACHE_DIR:-${TN_DATA_DIR}/datacard_cache}"
+
     export TN_LOCAL_SCHEDULER="${TN_LOCAL_SCHEDULER:-true}"
-    export TN_SCHEDULER_HOST="${TN_SCHEDULER_HOST:-$( hostname )}"
+    export TN_SCHEDULER_HOST="${TN_SCHEDULER_HOST:-${host_name}}"
     export TN_SCHEDULER_PORT="8088"
     export TN_WORKER_KEEP_ALIVE="${TN_WORKER_KEEP_ALIVE:-${local_env}}"
-    export TN_HTCONDOR_FLAVOR="${TN_HTCONDOR_FLAVOR:-naf}"
-    export TN_SLURM_FLAVOR="${TN_SLURM_FLAVOR:-maxwell}"
-    export TN_SLURM_PARTITION="${TN_SLURM_PARTITION:-allgpu}"
 
+    export TN_HTCONDOR_FLAVOR="${TN_HTCONDOR_FLAVOR:-cern}"
+
+
+    #
     # external variable defaults
+    #
+
     export LANGUAGE="${LANGUAGE:-en_US.UTF-8}"
     export LANG="${LANG:-en_US.UTF-8}"
     export LC_ALL="${LC_ALL:-en_US.UTF-8}"
     export PYTHONWARNINGS="${PYTHONWARNINGS:-ignore}"
     export VIRTUAL_ENV_DISABLE_PROMPT="${VIRTUAL_ENV_DISABLE_PROMPT:-1}"
     export TF_CPP_MIN_LOG_LEVEL="3"
+
     export MAMBA_ROOT_PREFIX="${TN_CONDA_DIR}"
     export MAMBA_EXE="${MAMBA_ROOT_PREFIX}/bin/micromamba"
+
     export CUDA_VISIBLE_DEVICES="0"
 
 
     #
-    # minimal local software setup
+    # Python path and stack size
     #
 
     export PYTHONPATH="${TN_DIR}:${PYTHONPATH}"
 
-    # increase stack size
     ulimit -s unlimited
 
-    # conda base environment
-    local conda_missing="$( [ -d "${TN_CONDA_DIR}" ] && echo "false" || echo "true" )"
+
+    #
+    # micromamba installation
+    #
+
+    local conda_missing="false"
+
+    if [ ! -x "${TN_CONDA_DIR}/bin/micromamba" ] || \
+       [ ! -f "${TN_CONDA_DIR}/etc/profile.d/micromamba.sh" ]; then
+        conda_missing="true"
+    fi
+
     if ${conda_missing}; then
-        echo "installing conda/micromamba at ${TN_CONDA_DIR}"
+
+        echo "Installing micromamba at ${TN_CONDA_DIR}"
+
+        mkdir -p "${TN_CONDA_DIR}" || return 1
+
         (
-            mkdir -p "${TN_CONDA_DIR}"
-            cd "${TN_CONDA_DIR}"
-            curl -Ls "${micromamba_url}" | tar -xvj -C . "bin/micromamba"
-            ./bin/micromamba shell hook -y --root-prefix "${TN_CONDA_DIR}" &> "micromamba.sh"
+            cd "${TN_CONDA_DIR}" || exit 1
+
+            curl -fLsS "${micromamba_url}" | tar -xvj -C . "bin/micromamba" || exit 1
+
+            ./bin/micromamba shell hook -y --root-prefix "${TN_CONDA_DIR}" \
+                > "micromamba.sh" || exit 1
+
             mkdir -p "etc/profile.d"
-            mv "micromamba.sh" "etc/profile.d"
+            mv "micromamba.sh" "etc/profile.d/micromamba.sh" || exit 1
+
             cat << EOF > ".mambarc"
 changeps1: false
 always_yes: true
 channels:
   - conda-forge
 EOF
-        )
+        ) || return 1
+
     fi
 
-    # initialize conda
+
+    #
+    # initialize micromamba
+    #
+
     source "${TN_CONDA_DIR}/etc/profile.d/micromamba.sh" "" || return "$?"
+
     micromamba activate || return "$?"
+
     echo "initialized conda/micromamba"
 
-    # install packages
-    if ${conda_missing}; then
-        echo
-        echo "setting up conda/micromamba environment"
 
-        # conda packages (nothing so far)
+    #
+    # create conda environment if necessary
+    #
+
+    if ${conda_missing}; then
+
+        echo
+        echo "Setting up conda/micromamba environment"
+
         micromamba install \
             libgcc \
             bash \
@@ -172,11 +173,41 @@ EOF
             git \
             git-lfs \
             || return "$?"
-        micromamba clean --yes --all
 
-        # pip packages
-        pip install --no-cache-dir -U pip setuptools wheel
-        pip install --no-cache-dir -U \
+        micromamba clean --yes --all || return "$?"
+
+    fi
+
+
+    #
+    # install Python packages
+    #
+
+    local pip_setup_marker="${TN_CONDA_DIR}/.tautauNN_pip_setup_complete_v1"
+
+    if [ ! -f "${pip_setup_marker}" ]; then
+
+        echo
+        echo "Setting up Python dependencies"
+
+        # upgrade pip and build tools
+
+        python -m pip install --no-cache-dir -U \
+            pip setuptools wheel appdirs \
+            || return "$?"
+
+
+        # install NVIDIA package index
+
+        python -m pip install --no-cache-dir \
+            --no-build-isolation \
+            nvidia-pyindex \
+            || return "$?"
+
+
+        # install project dependencies
+
+        python -m pip install --no-cache-dir -U \
             "ipython" \
             "notebook" \
             "tensorflow[and-cuda]==2.15.1" \
@@ -185,7 +216,6 @@ EOF
             "scipy" \
             "scinum" \
             "scikit-learn" \
-            "nvidia-pyindex" \
             "nvidia-tensorrt" \
             "uproot" \
             "awkward" \
@@ -205,6 +235,18 @@ EOF
             "python-ternary" \
             "git+https://github.com/riga/law.git@master" \
             || return "$?"
+
+
+        # mark installation as complete
+
+        touch "${pip_setup_marker}" || return "$?"
+
+        echo "Python dependencies installed successfully"
+
+    else
+
+        echo "Python dependencies already installed"
+
     fi
 
 
@@ -216,13 +258,16 @@ EOF
     export LAW_CONFIG_FILE="${LAW_CONFIG_FILE:-${TN_DIR}/law.cfg}"
 
     if which law &> /dev/null; then
-        # source law's bash completion scipt
+
         source "$( law completion )" ""
 
-        # silently index
         law index -q
+
     fi
+
 }
 
 # entry point
+
 action "$@"
+
