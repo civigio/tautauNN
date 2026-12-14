@@ -1,0 +1,35 @@
+# Python dependencies of tautauNN, installed by setup.sh (python 3.11 micromamba env).
+# Editing this file triggers a re-install on the next "source setup.sh".
+
+# --- ML stack ---
+tensorflow[and-cuda]==2.15.1
+tensorboard_plugin_profile
+numpy
+scikit-learn
+
+# --- HEP / data handling ---
+uproot
+awkward
+vector
+hist
+scinum
+cmsml
+
+# --- workflow (luigi comes in as a dependency of law) ---
+git+https://github.com/riga/law.git@master
+
+# --- plotting / analysis ---
+matplotlib
+mplhep
+seaborn
+python-ternary
+shap
+tqdm
+tabulate
+psutil
+
+# --- dev tools ---
+ipython
+flake8
+flake8-commas
+flake8-quotes

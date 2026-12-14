@@ -1,6 +1,6 @@
 # tautauNN
 
-Training pipeline for the resonant HH → bb𝛕𝛕 search at CMS.
+Training pipeline for the non-resonant HH → bb𝛕𝛕 search at CMS.
 
 ## Setup
 
@@ -8,6 +8,10 @@ Training pipeline for the resonant HH → bb𝛕𝛕 search at CMS.
 source setup.sh
 ```
 
-## Tasks
+## Command example (from Filip)
 
-![Task graph](https://mermaid.ink/img/pako:eNq9lV1rwjAUhv9KycVw4Ecd7CL142Z6N8qYgrnoTWxONdimJUmHTvzvi9Xh2kXLKqwXJT19cs77niRkj8KUAfLQStJs7cwngXDMoyXlgouV22_Nz8PhUvbGQ5VR4Si9i2EUoCgVuqP4J3j9p2w7CNA4SmM2ctuOAmCj_rB3xMePlZyk1e12q0H_jkLPl0LlrKSJfCPutgFiM0D8u0pdtYCbWMC3DWCbAezfUeiXfBAKkmUMbmu6zVKpp-fvPyxuWft3QtI4obFsT4kbp8RV2ypfng7ScUrMnJHjBuj0q3ysnE5nfGmShSC1hG8jQLDrWkwHbGpIWQ2xEKSW8G3ETTXYpgWXtWALQWoJ30actVS2Z0FOP2icUw2zDU9UZbvVAdgGnJBSsMAWkmuYUE1DKtk5UTlWYC8SzLRFKjdmd4WgLD18EEuVDf7_zUUEEkQIPxevqrcw8Q4qFVToV55wrS5wOV6gb3GqbbhZMtRGCciEcmbuqP0xHCC9hsTU98yQUbk5KjkYjuY6ne1EiDwtc2ijPGNG1YRT07MEeRGNFRy-AA_OQl8?type=png)
+```shell
+source /afs/cern.ch/user/f/fbilandz/.bashrc
+cd /afs/cern.ch/work/f/fbilandz/tautauNN && source setup.sh
+law run ExportEnsembleWrapper --version Prod_26_03-22-23 --lbn-set vbf --optimizer adamw --learning-rate 0.001 --activation elu --l2-norm 500 --batch-norm true --dropout-rate 0.3 --connection-type dense --unit 128,128,256,256,256,128,128 --batch-size 4096 --folds $1 --label-set vbf --cont-feature-set vbf_b --cat-feature-set vbf --selection-set baseline --label-set quad --seeds 1,2,3,4,5 --sample-set vbf_v3
+```

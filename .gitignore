@@ -16,6 +16,7 @@
 *.yaml
 *.pb
 *.txt
+!requirements.txt
 *.out
 *.env
 *.law

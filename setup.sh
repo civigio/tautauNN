@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 action() {
@@ -19,46 +18,32 @@ action() {
     # host and user dependent variables
     #
 
-    local host_matched="false"
     local host_name="$( hostname -f 2>/dev/null || hostname )"
 
-    if [[ "${host_name}" == *.cern.ch ]] || [[ "${host_name}" == lxplus* ]]; then
-        # lxplus
-
-        export TN_DATA_DIR="${TN_DATA_DIR:-${this_dir}/data}"
-        export TN_SOFTWARE_DIR="${TN_SOFTWARE_DIR:-${TN_DATA_DIR}/software}"
-
-        export TN_REG_MODEL_DIR=""
-        export TN_STORE_DIR_TOBI=""
-
-        export TN_SKIMS_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_preEE"
-        export TN_SKIMS_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_postEE"
-        export TN_SKIMS_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_preBPix"
-        export TN_SKIMS_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_postBPix"
-        export TN_SKIMS_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2024_fullYear"
-
-        export PRECOUNTER_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_preEE"
-        export PRECOUNTER_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_postEE"
-        export PRECOUNTER_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_preBPix"
-        export PRECOUNTER_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_postBPix"
-        export PRECOUNTER_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2024_fullYear"
-
-        export TN_HTCONDOR_FLAVOR="cern"
-
-        host_matched="true"
+    # this setup is meant for CERN machines only (lxplus and its batch workers)
+    if [[ "${host_name}" != *.cern.ch ]] && [[ "${host_name}" != lxplus* ]]; then
+        >&2 echo "this setup works only on CERN machines (lxplus), host is '${host_name}'"
+        return 1
     fi
 
-
-    # complain when in a remote env and no host pattern matched
-
-    if ! ${host_matched}; then
-        echo "no host pattern matched for host '${host_name}'"
-
-        if [ ! -z "${TN_REMOTE_ENV}" ]; then
-            >&2 echo "pattern match required in remote env '${TN_REMOTE_ENV}', stopping setup"
-            return 1
-        fi
+    # in jobs, TN_DIR is the job sandbox, so software and store must be the ones of the submitting
+    # session, forwarded by remote_bootstrap.sh
+    if ${remote_env} && { [ -z "${TN_CONDA_DIR}" ] || [ -z "${TN_STORE_DIR}" ]; }; then
+        >&2 echo "remote env '${TN_REMOTE_ENV}': TN_CONDA_DIR / TN_STORE_DIR were not forwarded to the job"
+        return 1
     fi
+
+    export TN_SKIMS_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_preEE"
+    export TN_SKIMS_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_postEE"
+    export TN_SKIMS_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_preBPix"
+    export TN_SKIMS_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_postBPix"
+    export TN_SKIMS_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2024_fullYear"
+
+    export PRECOUNTER_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_preEE"
+    export PRECOUNTER_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_postEE"
+    export PRECOUNTER_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_preBPix"
+    export PRECOUNTER_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_postBPix"
+    export PRECOUNTER_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2024_fullYear"
 
 
     #
@@ -72,6 +57,11 @@ action() {
     export TN_CONDA_DIR="${TN_CONDA_DIR:-${TN_SOFTWARE_DIR}/conda}"
     export TN_JOB_DIR="${TN_JOB_DIR:-${TN_DATA_DIR}/jobs}"
     export TN_DATACARD_CACHE_DIR="${TN_DATACARD_CACHE_DIR:-${TN_DATA_DIR}/datacard_cache}"
+
+    # transitional defaults (read at import time by config.py / some tasks), to be removed with the cleanup
+    export TN_REG_MODEL_DIR="${TN_REG_MODEL_DIR:-${TN_DATA_DIR}/reg_models}"
+    export TN_STORE_DIR_TOBI="${TN_STORE_DIR_TOBI:-${TN_STORE_DIR}}"
+    export TN_STORE_DIR_MARCEL="${TN_STORE_DIR_MARCEL:-${TN_STORE_DIR}}"
 
     export TN_LOCAL_SCHEDULER="${TN_LOCAL_SCHEDULER:-true}"
     export TN_SCHEDULER_HOST="${TN_SCHEDULER_HOST:-${host_name}}"
@@ -95,16 +85,17 @@ action() {
     export MAMBA_ROOT_PREFIX="${TN_CONDA_DIR}"
     export MAMBA_EXE="${MAMBA_ROOT_PREFIX}/bin/micromamba"
 
-    export CUDA_VISIBLE_DEVICES="0"
-
 
     #
     # Python path and stack size
     #
 
-    export PYTHONPATH="${TN_DIR}:${PYTHONPATH}"
+    case ":${PYTHONPATH}:" in
+        *":${TN_DIR}:"*) ;;
+        *) export PYTHONPATH="${TN_DIR}${PYTHONPATH:+:${PYTHONPATH}}" ;;
+    esac
 
-    ulimit -s unlimited
+    ulimit -s unlimited 2> /dev/null || true
 
 
     #
@@ -116,6 +107,11 @@ action() {
     if [ ! -x "${TN_CONDA_DIR}/bin/micromamba" ] || \
        [ ! -f "${TN_CONDA_DIR}/etc/profile.d/micromamba.sh" ]; then
         conda_missing="true"
+    fi
+
+    if ${conda_missing} && ${remote_env}; then
+        >&2 echo "no micromamba found at ${TN_CONDA_DIR}, not installing it inside a job"
+        return 1
     fi
 
     if ${conda_missing}; then
@@ -183,69 +179,35 @@ EOF
     # install Python packages
     #
 
-    local pip_setup_marker="${TN_CONDA_DIR}/.tautauNN_pip_setup_complete_v1"
+    # the marker contains the hash of requirements.txt: editing the file re-triggers the installation
+    # (jobs never install anything, they use the environment of the submitting session)
 
-    if [ ! -f "${pip_setup_marker}" ]; then
+    if ${local_env}; then
 
-        echo
-        echo "Setting up Python dependencies"
+        local req_file="${TN_DIR}/requirements.txt"
+        local pip_setup_marker="${TN_CONDA_DIR}/.tautauNN_pip_$( sha256sum "${req_file}" | cut -c1-12 )"
 
-        # upgrade pip and build tools
+        if [ ! -f "${pip_setup_marker}" ]; then
 
-        python -m pip install --no-cache-dir -U \
-            pip setuptools wheel appdirs \
-            || return "$?"
+            echo
+            echo "Setting up Python dependencies"
 
+            python -m pip install --no-cache-dir -U \
+                pip setuptools wheel \
+                || return "$?"
 
-        # install NVIDIA package index
+            python -m pip install --no-cache-dir -r "${req_file}" || return "$?"
 
-        python -m pip install --no-cache-dir \
-            --no-build-isolation \
-            nvidia-pyindex \
-            || return "$?"
+            rm -f "${TN_CONDA_DIR}"/.tautauNN_pip_*
+            touch "${pip_setup_marker}" || return "$?"
 
+            echo "Python dependencies installed successfully"
 
-        # install project dependencies
+        else
 
-        python -m pip install --no-cache-dir -U \
-            "ipython" \
-            "notebook" \
-            "tensorflow[and-cuda]==2.15.1" \
-            "tensorboard_plugin_profile" \
-            "numpy" \
-            "scipy" \
-            "scinum" \
-            "scikit-learn" \
-            "nvidia-tensorrt" \
-            "uproot" \
-            "awkward" \
-            "livelossplot" \
-            "tqdm" \
-            "matplotlib" \
-            "mplhep" \
-            "flake8" \
-            "flake8-commas" \
-            "flake8-quotes" \
-            "cmsml" \
-            "hist" \
-            "vector" \
-            "shap" \
-            "uniplot" \
-            "seaborn" \
-            "python-ternary" \
-            "git+https://github.com/riga/law.git@master" \
-            || return "$?"
+            echo "Python dependencies already installed"
 
-
-        # mark installation as complete
-
-        touch "${pip_setup_marker}" || return "$?"
-
-        echo "Python dependencies installed successfully"
-
-    else
-
-        echo "Python dependencies already installed"
+        fi
 
     fi
 
@@ -270,4 +232,3 @@ EOF
 # entry point
 
 action "$@"
-
