@@ -19,6 +19,9 @@ The first time, this installs micromamba and a Python 3.11 environment with the 
 `data/software`. Afterwards, the installation is only repeated when `requirements.txt` changes. Package versions are
 pinned to a combination known to work together (in particular, tensorflow 2.15 requires numpy < 2).
 
+Since the environment lives on EOS, importing tensorflow is slow: every training or law command that imports it spends
+a few minutes on imports before anything is printed.
+
 Main environment variables (see `setup.sh`):
 
 | Variable | Meaning |
@@ -44,18 +47,27 @@ precounter `<PRECOUNTER_era>/<sample>/<version>/stats.json`.
 Only 2024 is used for now. The 2022/2023 entries are commented out in `setup.sh` and `tautaunn/config.py` and can be
 re-enabled there.
 
-For 2024, personal copies are used: `/eos/user/g/gcividin/HHbbtautau/` holds plain copies (nominal res1b, res2b and
-baseline_bResolved files of all samples, and all precounters), and `/eos/user/g/gcividin/HHbbtautau_compact/` the
-re-clustered skims that are actually read (`TN_SKIMS_2024`; res1b and res2b of all samples, baseline_bResolved of the
-training samples so far). The original merged skims store only a few events per basket, which makes reading them up to
-~100x slower than necessary. `scripts/compact_skims.py` rewrites such files with optimized baskets (content verified
-value by value) and copies already well-clustered files as they are (verified via checksum):
+For 2024, personal copies are used:
+
+- `/eos/user/g/gcividin/HHbbtautau/`: plain copies of the nominal res1b, res2b and baseline_bResolved files of all
+  samples (`MergeCategorization`), and all precounters (`MergePreCounter`, read via `PRECOUNTER_2024`).
+- `/eos/user/g/gcividin/HHbbtautau_compact/`: the re-clustered skims of the same files, which are the ones actually read
+  (`TN_SKIMS_2024`).
+
+The original merged skims store only a few events per basket for many samples, which makes reading them up to ~100x
+slower than necessary. `scripts/compact_skims.py` rewrites such files with optimized baskets (content verified value by
+value for every event and every branch) and copies already well-clustered files as they are (verified via checksum).
+Files that already exist in the destination are skipped, so it can be re-run to resume or to add samples and categories:
 
 ```shell
 source /cvmfs/sft.cern.ch/lcg/views/LCG_107/x86_64-el9-gcc13-opt/setup.sh
 python3 scripts/compact_skims.py --src /eos/user/g/gcividin/HHbbtautau --dst /eos/user/g/gcividin/HHbbtautau_compact \
-    --skip-precounters --categories res1b res2b --dry-run
+    --skip-precounters --categories res1b res2b baseline_bResolved --dry-run
 ```
+
+With `--src-server eosuser.cern.ch --dst-server eosuser.cern.ch`, files are listed and transferred via xrootd instead of
+the EOS mount, which is more robust: the mount of a node can show an outdated state of directories that were changed
+via xrootd (files appear to be missing although they exist).
 
 All momenta in the skims are rotated into the frame of the di-tau system. The tau regression outputs (regressed
 neutrinos `nu*_p*`, `htt_regr_*`, `HH_regr_*`, ...) are already contained in the skims.
@@ -68,6 +80,7 @@ setup.sh                      environment setup (lxplus only)
 law.cfg                       law configuration (task modules, scheduler, jobs)
 requirements.txt              pinned Python dependencies
 scripts/compact_skims.py      copy and re-cluster merged skims
+scripts/validate_inputs.py    check the network inputs of a sample set before a training
 tautaunn/
     config.py                 eras, samples, labels, features, selections, LBN and regression settings
     util.py                   sample loading and normalization, dynamic columns, helpers
@@ -85,10 +98,15 @@ tautaunn/
 
 ## Configuration (`tautaunn/config.py`)
 
-- **Samples** (`sample_sets`): `singleH2024_res1b+res2b_train` (2024, categories res1b and res2b, the default) and
-  `singleH2024_baseline_bresolved_train` (same samples in the category baseline_bResolved, for comparison; this
-  category is not the union of res1b and res2b). Sample names can be patterns (`TTto*`), which are expanded into one
-  sample per skim directory so that every physical sample gets its own normalization.
+- **Samples** (`sample_sets`), all 2024:
+  - `singleH2024_res1b+res2b_train`: categories res1b and res2b (the default),
+  - `singleH2024_baseline_bresolved_train`: the same samples in the category baseline_bResolved, for comparison (this
+    category is not the union of res1b and res2b, so both trainings should be compared on a common reference sample),
+  - `smoketest2024_res2b`: a small set for technical tests (res2b only, without TTto2L2Nu and the H→bb single Higgs
+    samples, about 0.7 M events after the selection).
+
+  Sample names can be patterns (`TTto*`), which are expanded into one sample per skim directory so that every physical
+  sample gets its own normalization.
 - **Labels** (`label_sets`): `multi4_singleH` defines the five classes HH, TT, DY, singleH and TTH.
 - **Selection** (`selection_sets`): `baseline` selects the signal region (opposite-sign pairs, the μ𝛕, e𝛕 and 𝛕𝛕
   channels, tau identification). It is applied on top of the categories, since res1b and res2b also contain control
@@ -100,6 +118,31 @@ tautaunn/
   `hasVBFAK4`, so that they do not spoil the input normalization.
 - **Normalization**: `luminosities` and the optional `cross_sections` table. Without a cross section, a sample uses the
   generator cross section estimated from its precounter (only a rough approximation).
+
+
+## Checks before a training
+
+**Inputs.** `scripts/validate_inputs.py` loads all samples of a sample set exactly as the training does and checks the
+inputs for non-finite values, leftover placeholders, unexpected categorical values and unphysical four-vectors; it also
+prints the number of events per sample and the mean of every input per class, and exits with code 1 if problems were
+found. Its memory consumption is of the order of the largest single sample:
+
+```shell
+python scripts/validate_inputs.py --sample-set singleH2024_res1b+res2b_train
+```
+
+**Smoke test.** A very short training on the small sample set runs through the whole chain (loading and caching, batch
+composition, model with LBN, fit, validation, saving and plots) in about 10 minutes on an lxplus login node (a few
+minutes of imports, about 3 minutes of loading at the first run, well below a minute of training):
+
+```shell
+law run Training --version smoketest --sample-set smoketest2024_res2b --max-epochs 2 --validate-every 50
+```
+
+**Memory.** All events are kept in memory during a training. While loading, the current loader temporarily needs several
+copies of the largest sample: the peak is about 2 GB for `smoketest2024_res2b`, about 12 GB for
+`singleH2024_res1b+res2b_train` and 20-25 GB for `singleH2024_baseline_bresolved_train` (TTto2L2Nu alone has 12 M events
+after the selection there). Full trainings should therefore not be run on (shared) lxplus login nodes.
 
 
 ## Training
@@ -124,9 +167,15 @@ Events are split into 5 folds by `event % 5`: the model of fold *f* is trained (
 and never sees events of fold *f*. Within each class, signal-like samples (HH, single H) are drawn equally often and
 backgrounds proportionally to their expected yield; all classes contribute equally to each batch.
 
+At the beginning, a table of all samples with their number of training and validation events, expected yield and batch
+weight is printed. The loaded inputs are cached in `$TN_DATA_DIR/training_cache` and reused by trainings with identical
+data settings (samples, selection, inputs, fold and seed), which then skip the loading.
+
 The output directory `$TN_STORE_DIR/Training/<version>/<model_name>/` contains the model (TF SavedModel and
-`model.keras`), `meta.json` (inputs, samples, batch weights, hyperparameters, final validation metrics), the training
-history and validation plots (ROC curves, confusion matrices, output distributions per node, loss).
+`model.keras`), `meta.json` (inputs, samples, batch weights, selection, hyperparameters, final validation metrics), the
+training history and validation plots: one-vs-rest ROC curves (`roc.png`), confusion matrices normalized per row and
+column, the output distribution of every node split by true class (`output_<class>.png`) and the loss (`loss.png`).
+All validation plots use the full validation set, weighted to the class composition seen in training.
 
 Ensembles over seeds, for all folds:
 
