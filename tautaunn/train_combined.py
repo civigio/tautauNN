@@ -163,6 +163,8 @@ def train(
     plot_cm: bool = True,
     # whether to save history
     save_history: bool = True,
+    # additional information stored in meta.json under "task" (e.g. names of the sets used by the law task)
+    extra_meta: dict[str, Any] | None = None,
 ) -> tuple[tf.keras.Model, str] | None:
     # expand sample patterns (e.g. "TTto*") into one sample per skim directory
     samples = expand_samples(samples, skim_dirs=data_dirs)
@@ -989,6 +991,20 @@ def train(
             # save an accompanying json file with hyper-parameters, input names and other info
             meta = {
                 "model_name": model_name,
+                "task": dict(extra_meta or {}),
+                "samples": {
+                    key: {
+                        "label": int(sample_labels[key]),
+                        "class": class_names[sample_labels[key]],
+                        "n_train": int(len(ew_t)),
+                        "n_valid": int(len(ew_v)),
+                        "yield": float(yield_factors[key]),
+                        "batch_weight": float(bw),
+                    }
+                    for key, ew_t, ew_v, bw in zip(
+                        loaded_sample_keys, event_weights_train, event_weights_valid, batch_weights,
+                    )
+                },
                 "sample_names": [sample.key for sample in samples],
                 "loaded_sample_names": loaded_sample_keys,
                 "batch_weights": dict(zip(loaded_sample_keys, map(float, batch_weights))),

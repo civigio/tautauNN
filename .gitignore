@@ -41,3 +41,7 @@ models
 .\#*
 *~
 *.swp
+
+# personal website publishing (kept locally, not versioned)
+scripts/publish_training.py
+web/

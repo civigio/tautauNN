@@ -278,6 +278,23 @@ class Training(TrainingParameters):
             validation_fraction=0.25,
             seed=self.seed,
             skip_shap_plots=True,
+            extra_meta={
+                "version": self.version,
+                "sample_set": self.sample_set,
+                "label_set": self.label_set,
+                "selection_set": None if self.selection_set in (None, "", law.NO_STR) else self.selection_set,
+                "cont_feature_set": self.cont_feature_set,
+                "cat_feature_set": self.cat_feature_set,
+                "lbn_set": None if self.lbn_set in (None, "", law.NO_STR) else self.lbn_set,
+                "regression_set": None if self.regression_set in (None, "", law.NO_STR) else self.regression_set,
+                "fold": self.fold,
+                "seed": self.seed,
+                "max_epochs": self.max_epochs,
+                "validate_every": self.validate_every,
+                "learning_rate_patience": self.learning_rate_patience,
+                "early_stopping_patience": self.early_stopping_patience,
+                "background_weight": self.background_weight,
+            },
         )
 
         # run the training
