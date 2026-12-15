@@ -207,6 +207,23 @@ sample_sets = {
         Sample("TTH*", year="2024", category="res1b", version="Prod_26_04", label=4),
         Sample("TTH*", year="2024", category="res2b", version="Prod_26_04", label=4),
     ],
+    # same samples and labels, but a single category
+    "singleH2024_res1b_train": [
+        Sample("GluGluH*", year="2024", category="res1b", version="Prod_26_04", label=3),
+        Sample("VBFH*", year="2024", category="res1b", version="Prod_26_04", label=3),
+        Sample("ggHH*", year="2024", category="res1b", version="Prod_26_04", label=0),
+        Sample("DYto2Tau*", year="2024", category="res1b", version="Prod_26_04", label=2),
+        Sample("TTto*", year="2024", category="res1b", version="Prod_26_04", label=1),
+        Sample("TTH*", year="2024", category="res1b", version="Prod_26_04", label=4),
+    ],
+    "singleH2024_res2b_train": [
+        Sample("GluGluH*", year="2024", category="res2b", version="Prod_26_04", label=3),
+        Sample("VBFH*", year="2024", category="res2b", version="Prod_26_04", label=3),
+        Sample("ggHH*", year="2024", category="res2b", version="Prod_26_04", label=0),
+        Sample("DYto2Tau*", year="2024", category="res2b", version="Prod_26_04", label=2),
+        Sample("TTto*", year="2024", category="res2b", version="Prod_26_04", label=1),
+        Sample("TTH*", year="2024", category="res2b", version="Prod_26_04", label=4),
+    ],
     # small set for technical tests of the full chain (all five classes, res2b only, without the large TTto2L2Nu and
     # without the H->bb single Higgs samples, so that loading fits into the memory of an lxplus login node)
     "smoketest2024_res2b": [
@@ -326,6 +343,29 @@ selection_sets = {
             "((pairType == 2) & (dau2_tauIdVSjet >= 5) & (dau1_tauIdVSjet >= 5)) | "
             "((pairType == 6) & (dau2_tauIdVSjet >= 0.984) & (dau1_tauIdVSjet >= 0.984) & (deltaRtautau > 0.05))"
         ),
+    ],
+    # per-channel signal region selections (same cuts as the baseline, restricted to a single pairType)
+    "etau_v1": [
+        "isOS == 1",
+        "PuppiMET_covXX >= 0",
+        "PuppiMET_covYY >= 0",
+        "pairType == 0",
+        "dau2_tauIdVSjet >= 5",
+    ],
+    "mutau_v1": [
+        "isOS == 1",
+        "PuppiMET_covXX >= 0",
+        "PuppiMET_covYY >= 0",
+        "pairType == 1",
+        "dau2_tauIdVSjet >= 5",
+    ],
+    "tautau_v1": [
+        "isOS == 1",
+        "PuppiMET_covXX >= 0",
+        "PuppiMET_covYY >= 0",
+        "pairType == 2",
+        "dau1_tauIdVSjet >= 5",
+        "dau2_tauIdVSjet >= 5",
     ],
 }
 

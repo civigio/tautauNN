@@ -1080,6 +1080,28 @@ def train(
         y_true_classes = np.argmax(y_true, axis=1)
         y_pred_classes = np.argmax(y_pred, axis=1)
 
+	# store the per-event validation predictions for later re-binning (see scripts/plot_outputs.py), in the same
+        # format as scripts/predict_validation.py; w_phys isthe sample yield shared uniformly among its events
+        n_valid = np.array([len(l) for l in labels_valid], dtype=np.int64)
+        try:
+            np.savez_compressed(
+                os.path.join(model_path, "validation_predictions.npz"),
+                scores=y_pred.astype(np.float32),
+                label=y_true_classes.astype(np.int8),
+                sample=np.repeat(np.arange(len(n_valid), dtype=np.int16), n_valid),
+                w_comp=w_valid.astype(np.float32),
+                w_phys=np.repeat(
+                    [yield_factors[k] / n for k, n in zip(loaded_sample_keys, n_valid)], n_valid,
+                ).astype(np.float32),
+                sample_keys=np.array(loaded_sample_keys),
+                sample_labels=np.array([sample_labels[k] for k in loaded_sample_keys], dtype=np.int8),
+                yields=np.array([yield_factors[k] for k in loaded_sample_keys]),
+                batch_weights=np.array(batch_weights),
+                class_names=np.array(ordered_class_names),
+            )
+        except Exception as e:
+            print("no validation predictions saved due to exception: ", e)
+	
         def save_fig(fig, name):
             fig.tight_layout()
             fig.savefig(os.path.join(model_path, name))
