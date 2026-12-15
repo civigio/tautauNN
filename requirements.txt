@@ -1,32 +1,28 @@
 # Python dependencies of tautauNN, installed by setup.sh (python 3.11 micromamba env).
 # Editing this file triggers a re-install on the next "source setup.sh".
+# Versions are pinned to a combination known to work together (tensorflow 2.15 requires numpy < 2).
 
 # --- ML stack ---
 tensorflow[and-cuda]==2.15.1
-tensorboard_plugin_profile
-numpy
-scikit-learn
+numpy==1.26.4
+scikit-learn==1.9.1
 
 # --- HEP / data handling ---
-uproot
-awkward
-vector
-hist
-scinum
-cmsml
+uproot==5.7.9
+awkward==2.15.1
+vector==1.9.1
+cmsml==0.2.7
 
-# --- workflow (luigi comes in as a dependency of law) ---
-git+https://github.com/riga/law.git@master
+# --- workflow (luigi comes in as a dependency of law; law is pinned to a tested commit of master, version 0.2.1) ---
+git+https://github.com/riga/law.git@76fd55d4febabe8e8871623f7101cb4cf0b42930
+luigi==3.8.1
 
 # --- plotting / analysis ---
-matplotlib
-mplhep
-seaborn
-python-ternary
-shap
-tqdm
-tabulate
-psutil
+matplotlib==3.11.2
+seaborn==0.13.2
+shap==0.49.1
+tabulate==0.9.0
+psutil==7.2.2
 
 # --- dev tools ---
 ipython

@@ -13,9 +13,9 @@ from collections import defaultdict
 from getpass import getuser
 from copy import deepcopy
 from typing import Any
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import shap
-import ternary
 from sklearn.metrics import roc_curve, auc, confusion_matrix, classification_report
 import seaborn as sns
 
@@ -32,11 +32,10 @@ from tautaunn.tf_util import (
 from tautaunn.util import load_sample_root, calc_new_columns, create_model_name, transform_data_dir_cache, get_indices
 from tautaunn.config import (
     Sample, activation_settings, dynamic_columns, embedding_expected_inputs, regression_sets, cont_feature_sets,
-    cat_feature_sets, lbn_sets, sample_sets
+    cat_feature_sets, lbn_sets, sample_sets, label_sets, expand_samples, skim_dirs, precounter_dirs,
+    precounter_versions, luminosities, cross_sections,
 )
 from tautaunn.lbn import LBNLayer, LBNInputSelection
-from tensorflow.keras import backend as K
-from sklearn.utils.class_weight import compute_class_weight
 
 this_dir = os.path.dirname(os.path.realpath(__file__))
 
@@ -55,25 +54,7 @@ limit_cpus: bool | int = False
 # profile the training
 run_profiler: bool = False
 # data directories per year
-data_dirs: dict[str, str] = {
-    "2016": os.environ["TN_SKIMS_2016"],
-    "2016APV": os.environ["TN_SKIMS_2016APV"],
-    "2017": os.environ["TN_SKIMS_2017"],
-    "2018": os.environ["TN_SKIMS_2018"],
-    "2022": os.environ["TN_SKIMS_2022"],
-    "2022EE": os.environ["TN_SKIMS_2022EE"],
-    "2023": os.environ["TN_SKIMS_2023"],
-    "2023BPix": os.environ["TN_SKIMS_2023BPix"],
-    "2024": os.environ["TN_SKIMS_2024"]
-}
-precounter_dirs: dict[str, str] = {
-    "2022": os.environ["PRECOUNTER_2022"],
-    "2022EE": os.environ["PRECOUNTER_2022EE"],
-    "2023": os.environ["PRECOUNTER_2023"],
-    "2023BPix": os.environ["PRECOUNTER_2023BPix"],
-    "2024": os.environ["PRECOUNTER_2024"],
-}
-dense_prev: tf.keras.layers.Layer | None = None
+data_dirs: dict[str, str] = dict(skim_dirs)
 # cache dir for data
 cache_dir: str | None = os.path.join(os.environ["TN_DATA_DIR"], "cache")
 # where tensorboard logs should be written
@@ -98,7 +79,7 @@ if eager_mode:
 
 def train(
     model_name: str | None = None,
-    model_prefix: str = "hbtres",
+    model_prefix: str = "hbt",
     model_suffix: str = "",
     data_dirs: dict[str, str] = data_dirs,
     cache_dir: str | None = cache_dir,
@@ -107,74 +88,23 @@ def train(
     clear_existing_tensorboard: bool = True,
     model_dir: str = model_dir,
     model_fallback_dir: str | None = model_fallback_dir,
-    samples: list[Sample] = [
-        Sample("ggHH_kl_1_kt_1_c2_0_hbbhtt", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=0, spin=0, mass=250.0),
-        Sample("DYto2L-2Jets_MLL-50_ext1", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("DYto2L-2Jets_MLL-50_0J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("DYto2L-2Jets_MLL-50_PTLL-40to100_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-40to100_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("DYto2L-2Jets_MLL-50_PTLL-100to200_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-100to200_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-200to400_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-200to400_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-400to600_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-400to600_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-600_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("DYto2L-2Jets_MLL-50_PTLL-600_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("TTto2L2Nu", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("TTtoLNu2Q", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("TTto4Q", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("WtoLNu-2Jets", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("WtoLNu-2Jets_PTLNu-40to100_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("WtoLNu-2Jets_PTLNu-40to100_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("WtoLNu-2Jets_PTLNu-100to200_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("WtoLNu-2Jets_PTLNu-100to200_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("WtoLNu-2Jets_PTLNu-200to400_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("WtoLNu-2Jets_PTLNu-200to400_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        # Sample("WtoLNu-2Jets_PTLNu-400to600_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("WtoLNu-2Jets_PTLNu-400to600_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("WtoLNu-2Jets_PTLNu-600_1J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-        Sample("WtoLNu-2Jets_PTLNu-600_2J", year="2022EE", category="boosted_loose", version="miniProd_25_03", label=1),
-    ],
+    samples: list[Sample] = sample_sets["singleH2024_res1b+res2b_train"],
     # names of classes
     class_names: dict[int, str] = {
-        0: "HH",
-        1: "Bkg",
+        label: data["name"] for label, data in label_sets["multi4_singleH"].items()
     },
     # additional columns to load
     extra_columns: list[str] = [
         "event", "genWeight", "puWeight",
-        # 'trigSF',"DYstitchWeight", 
-        "idAndIsoAndFakeSF", "bTagweightReshape", "PrescaleWeight_PNetTauTau0p03"
     ],
-    # selections to apply before training
-    selections: str | list[str] | dict[str, list[str]] = [
-        "nbjetscand > 1",
-        "nleps == 0",
-        "isOS == 1",
-        "PuppiMET_covXX >= 0",
-        "PuppiMET_covYY >= 0",
-        "dau2_tauIdVSjet >= 5",
-        (
-            "(pairType == 0) | "
-            "(pairType == 1) | "
-            "((pairType == 2) & (dau1_tauIdVSjet >= 5))"
-        ),
-    ],
+    # labels whose samples are drawn equally often within the class (instead of proportionally to their yield)
+    equal_weight_labels: list[int] = [0, 3],
+    # optional selections to apply before training (None to use the skim categories as they are)
+    selections: str | list[str] | dict[str, list[str]] | None = None,
     # categorical input features for the network
-    cat_input_names: list[str] = [
-        "dau1_DM", "dau2_DM", "dau1_charge", "dau2_charge", "hasBoostedAK8",
-    ],
+    cat_input_names: list[str] = cat_feature_sets["run3_v1"],
     # continuous input features to the network
-    cont_input_names: list[str] = [
-        "dau1_pt", "dau1_eta", "dau2_pt", "dau2_eta",
-        "Htt_svfit_mass", "Htt_svfit_pt", "fatbjet_pt", "fatbjet_msoftdrop",
-        "HH_svfit_mass_msoftdrop", "HH_svfit_pt", "HH_svfit_eta",
-        "Htt_svfit_Hbb_softdrop_deltaEta", "Htt_svfit_Hbb_softdrop_deltaPhi", "dau1_dau2_deltaEta", "dau1_dau2_deltaPhi", 
-        "Hbb_dau1_deltaR", "Hbb_dau2_deltaR"
-    ],
+    cont_input_names: list[str] = cont_feature_sets["run3_v1"],
     # number of layers and units
     units: list[int] = [128] * 5,
     # connection type, "fcn", "res", or "dense"
@@ -209,14 +139,10 @@ def train(
     validate_every: int = 1200,
     # add the year of the sample as a categorical input
     parameterize_year: bool = False,
-    # add the generator spin for the signal samples as categorical input -> network parameterized in spin
-    parameterize_spin: bool = False,
-    # add the generator mass for the signal samples as continuous input -> network parameterized in mass
-    parameterize_mass: bool = False,
     # the name of a regression config set to use
     regression_set: str | None = None,
     # the name of the lbn set to use
-    lbn_set: str | None = None,
+    lbn_set: str | None = "run3_v1",
     # number of folds
     n_folds: int = 5,
     # number of the fold to train for
@@ -225,12 +151,12 @@ def train(
     validation_fraction: float = 0.25,
     # seed for random number generators, if None, uses fold_index + 1
     seed: int | None = None,
-    # whether to skip shap plot production
-    skip_shap_plots: bool = False,
+    # whether to skip shap plot production (slow, computed on a subset of validation events)
+    skip_shap_plots: bool = True,
+    # number of validation events to use for the shap plots
+    n_shap_events: int = 2000,
     # whether to plot loss
     plot_loss: bool = True,
-    # whether to plot ternary plot
-    plot_ternary: bool = False,
     # whether to plot ROC curve
     plot_roc: bool = True,
     # whether to plot confusion matrix
@@ -238,15 +164,23 @@ def train(
     # whether to save history
     save_history: bool = True,
 ) -> tuple[tf.keras.Model, str] | None:
+    # expand sample patterns (e.g. "TTto*") into one sample per skim directory
+    samples = expand_samples(samples, skim_dirs=data_dirs)
+
     # some checks
     assert units
-    unique_labels: set[int] = {sample.label for sample in samples}
+    if any(sample.label is None for sample in samples):
+        raise ValueError("all training samples must have a class label")
+    unique_labels = {sample.label for sample in samples}
     n_classes: int = len(unique_labels)
     assert n_classes > 1
-    assert len(class_names) == n_classes
-    assert all(label in class_names for label in unique_labels)
-    assert "mass" not in cont_input_names
-    assert "spin" not in cat_input_names
+    if unique_labels != set(range(n_classes)):
+        raise ValueError(f"class labels must be contiguous and start at 0, got {sorted(unique_labels)}")
+    if set(class_names) != unique_labels:
+        raise ValueError(
+            f"class_names keys {sorted(class_names)} do not match sample labels {sorted(unique_labels)}"
+        )
+    ordered_class_names = [class_names[label] for label in range(n_classes)]
     assert "year" not in cat_input_names
     assert 0 <= fold_index < n_folds
     assert 0 < validation_fraction < 1
@@ -259,15 +193,11 @@ def train(
         assert os.path.exists(regression_cfg.model_files[fold_index])
         reg_cont_input_names = list(cont_feature_sets[regression_cfg.cont_feature_set])
         reg_cat_input_names = list(cat_feature_sets[regression_cfg.cat_feature_set])
-        assert "mass" not in reg_cont_input_names
-        assert "spin" not in reg_cat_input_names
         assert "year" not in reg_cat_input_names
     lbn_cfg = lbn_sets[lbn_set] if lbn_set else None
 
     # combined parametrization decisions
-    parameterize_year_any = parameterize_year or (regression_cfg and regression_cfg.parameterize_year)
-    parameterize_spin_any = parameterize_spin or (regression_cfg and regression_cfg.parameterize_spin)
-    parameterize_mass_any = parameterize_mass or (regression_cfg and regression_cfg.parameterize_mass)
+    parameterize_year_any = parameterize_year or bool(regression_cfg and regression_cfg.parameterize_year)
 
     # conditionally change arguments
     if seed is None:
@@ -299,8 +229,6 @@ def train(
         cycle_lr=cycle_lr,
         optimizer=optimizer,
         parameterize_year=parameterize_year,
-        parameterize_spin=parameterize_spin,
-        parameterize_mass=parameterize_mass,
         regression_set=regression_set,
         lbn_set=lbn_set,
         fold_index=fold_index,
@@ -322,8 +250,8 @@ def train(
         selections = {year: selections for year in years}
     for year, _selections in selections.items():
         if isinstance(_selections, list):
-            _selections = " & ".join(map("({})".format, _selections))
-        selections[year] = _selections
+            _selections = " & ".join(map("({})".format, _selections)) if _selections else None
+        selections[year] = _selections or None
     if (uncovered_years := set(years) - set(selections)):
         raise ValueError(f"selections for years {uncovered_years} are missing")
 
@@ -351,7 +279,8 @@ def train(
         columns_to_read.add(name)
     # column names in selections strings
     for selection_str in selections.values():
-        columns_to_read |= set(re.findall(r"[a-zA-Z_][\w_]*", selection_str))
+        if selection_str:
+            columns_to_read |= set(re.findall(r"[a-zA-Z_][\w_]*", selection_str))
     # extra columns
     columns_to_read |= set(extra_columns)
     # expand dynamic columns, keeping track of those that are needed
@@ -367,19 +296,17 @@ def train(
     all_dyn_names = list(dynamic_columns)
     dyn_names = sorted(dyn_names, key=all_dyn_names.index)
 
-    # scan samples and their labels to construct relative weights such that each class starts with equal importance
-    labels_to_samples: dict[int, list[str]] = defaultdict(list)
-    for sample in samples:
-        labels_to_samples[sample.label].append(sample.name)
-
     # lists for collection data to be forwarded into the MultiDataset
     cont_inputs_train, cont_inputs_valid = [], []
     cat_inputs_train, cat_inputs_valid = [], []
     labels_train, labels_valid = [], []
     event_weights_train, event_weights_valid = [], []
 
-    # keep track of yield factors
+    # keep track of yield factors per sample key
     yield_factors: dict[str, float] = {}
+
+    # keys of samples that were actually loaded, in the same order as the data lists above
+    loaded_sample_keys: list[str] = []
 
     # prepare fold indices to use
     train_fold_indices: list[int] = [i for i in range(n_folds) if i != fold_index]
@@ -391,16 +318,18 @@ def train(
     data_is_cached = False
     if cache_dir:
         cache_key = [
+            "v3",  # bump to invalidate existing caches after format changes
             tuple(sample.hash_values for sample in samples),
+            tuple(precounter_versions[year] for year in sorted(years)),
+            tuple(luminosities[year] for year in sorted(years)),
+            sorted(cross_sections.items()),
             tuple(transform_data_dir_cache(data_dirs[year]) for year in sorted(years)),
-            tuple(sorted(selections[year]) for year in sorted(years)),
+            tuple(str(selections[year]) for year in sorted(years)),
             sorted(columns_to_read),
             combined_cont_input_names,
             combined_cat_input_names,
             n_classes,
             parameterize_year_any,
-            parameterize_mass_any,
-            parameterize_spin_any,
             n_folds,
             fold_index,
             validation_fraction,
@@ -424,6 +353,7 @@ def train(
                 event_weights_train,
                 event_weights_valid,
                 yield_factors,
+                loaded_sample_keys,
             ) = pickle.load(f)
 
     else:
@@ -450,32 +380,34 @@ def train(
             labels = np.zeros((n_events, n_classes), dtype=np.float32)
             labels[:, sample.label] = 1
 
-            # add year, spin and mass if given
+            # categorical values that the embedding does not know would silently be mapped to a zero vector
+            for i, name in enumerate(combined_cat_input_names):
+                unknown = set(np.unique(cat_inputs[:, i]).tolist()) - set(embedding_expected_inputs[name])
+                if unknown:
+                    raise ValueError(
+                        f"categorical input '{name}' of sample {sample.key} has values {sorted(unknown)} that are not "
+                        "listed in config.embedding_expected_inputs",
+                    )
+            # non-finite continuous values would spoil the input normalization
+            if (n_nonfinite := int((~np.isfinite(cont_inputs)).sum())):
+                bad = [combined_cont_input_names[i] for i in np.where((~np.isfinite(cont_inputs)).any(axis=0))[0]]
+                raise ValueError(f"{n_nonfinite} non-finite continuous input value(s) in sample {sample.key}: {bad}")
+
+            # add the year if requested
             if parameterize_year_any:
                 cat_inputs = np.append(
                     cat_inputs,
                     (np.ones(n_events, dtype=np.int32) * sample.year_flag)[:, None],
                     axis=1,
                 )
-            if parameterize_mass_any:
-                cont_inputs = np.append(
-                    cont_inputs,
-                    (np.ones(n_events, dtype=np.float32) * sample.mass)[:, None],
-                    axis=1,
-                )
-            if parameterize_spin_any:
-                cat_inputs = np.append(
-                    cat_inputs,
-                    (np.ones(n_events, dtype=np.int32) * sample.spin)[:, None],
-                    axis=1,
-                )
 
             # lookup all number of events used during training using event number and fold indices
-            last_digit = rec["event"] % n_folds
+            last_digit = rec["event"].astype(np.int64) % n_folds
             all_train_indices = np.where(np.any(last_digit[..., None] == train_fold_indices, axis=1))[0]
             # randomly split according to validation_fraction into actual training and validation indices
             val_frac_set = validation_fraction
             if len(all_train_indices) < 2:
+                print(f"WARNING: skipping sample {sample.key} with only {len(all_train_indices)} training event(s)")
                 continue
             if len(all_train_indices) < 4:
                 val_frac_set = 0.5
@@ -500,8 +432,16 @@ def train(
             event_weights_train.append(event_weights[train_indices][..., None])
             event_weights_valid.append(event_weights[valid_indices][..., None])
 
-            # store the yield factor for later use
-            yield_factors[sample.name] = np.abs((rec["puWeight"] * rec["genWeight"] / rec["sum_weights"]).sum())
+            # store the expected yield of the sample in this category for later use:
+            # lumi * xsec * sum(selected weights) / sum(generated weights), where xsec defaults to the generator
+            # cross section nweightedevents / nevents, in which case it simplifies to lumi * sum(selected) / nevents
+            sum_sel = float(np.sum(rec["puWeight"].astype(np.float64) * rec["genWeight"].astype(np.float64)))
+            if sample.name in cross_sections:
+                xsec_norm = cross_sections[sample.name] / rec["sum_weights"][0]
+            else:
+                xsec_norm = 1.0 / rec["n_gen_events"][0]
+            yield_factors[sample.key] = abs(luminosities[sample.year] * xsec_norm * sum_sel)
+            loaded_sample_keys.append(sample.key)
 
         if cache_dir:
             # cache data
@@ -516,6 +456,7 @@ def train(
                 event_weights_train,
                 event_weights_valid,
                 yield_factors,
+                loaded_sample_keys,
             )
             os.makedirs(os.path.dirname(cache_file), exist_ok=True)
             with open(cache_file, "wb") as f:
@@ -523,16 +464,29 @@ def train(
 
     # compute batch weights that ensures that each class is equally represented in each batch
     # and that samples within a class are weighted according to their yield
+    # (one weight per loaded sample, in the same order as the data lists; the weights of each class sum to 1)
+    sample_labels = {sample.key: sample.label for sample in samples}
+    loaded_per_label: dict[int, list[str]] = defaultdict(list)
+    for key in loaded_sample_keys:
+        loaded_per_label[sample_labels[key]].append(key)
+    if (missing_labels := unique_labels - set(loaded_per_label)):
+        raise Exception(f"no events loaded for classes {sorted(missing_labels)}")
     batch_weights: list[float] = []
-    for label, _samples in labels_to_samples.items():
-        if label == 0 or label == 3:
-            # signal samples are to be drawn equally often
-            batch_weights += [1 / len(_samples)] * len(_samples)
+    for key in loaded_sample_keys:
+        label_keys = loaded_per_label[sample_labels[key]]
+        if sample_labels[key] in equal_weight_labels:
+            # draw samples equally often
+            batch_weights.append(1.0 / len(label_keys))
         else:
-            # repeat backgrounds according to their yield in that class
-            sum_yield_factors = sum(yield_factors[sample] if sample in yield_factors else 0. for sample in _samples)
-            for sample in _samples:
-                batch_weights.append((yield_factors[sample] if sample in yield_factors else 0.) / sum_yield_factors)
+            # draw samples according to their yield in that class
+            batch_weights.append(yield_factors[key] / sum(yield_factors[k] for k in label_keys))
+
+    # print the composition
+    rows = [
+        [key, sample_labels[key], len(ew_t), len(ew_v), f"{yield_factors[key]:.4g}", f"{bw:.4f}"]
+        for key, ew_t, ew_v, bw in zip(loaded_sample_keys, event_weights_train, event_weights_valid, batch_weights)
+    ]
+    print(tabulate(rows, headers=["Sample", "Label", "train", "valid", "Yield", "Batch weight"], tablefmt="github"))
 
     # compute weights to be applied to validation events to resemble the batch composition seen during training
     n_events_valid = list(map(len, event_weights_valid))
@@ -572,8 +526,8 @@ def train(
 
     # finite check
     if np.any(~np.isfinite(dnn_cont_input_means)) or np.any(~np.isfinite(dnn_cont_input_vars)):
-        print("WARNING: non-finite means or variances detected in continuous inputs, starting debugger")
-        from IPython import embed; embed()  # noqa
+        bad = [cont_input_names[i] for i in np.where(~np.isfinite(dnn_cont_input_means + dnn_cont_input_vars))[0]]
+        raise ValueError(f"non-finite means or variances of continuous inputs: {bad}")
 
     # get lists of embedded feature values
     possible_cat_input_values = [deepcopy(embedding_expected_inputs[name]) for name in cat_input_names]
@@ -589,54 +543,12 @@ def train(
     if regression_cfg and regression_cfg.parameterize_year:
         reg_cat_input_names.append("year")
 
-    # handle masses
-    masses = sorted(float(sample.mass) for sample in samples if sample.mass >= 0)
-    if parameterize_mass_any:
-        assert len(masses) > 0
-        combined_cont_input_names.append("mass")
-    if parameterize_mass:
-        cont_input_names.append("mass")
-        dnn_cont_input_indices.append(len(combined_cont_input_names) - 1)
-        # add unweighted means and variances assuming a completely uniform mass distribution
-        mass_mean = (max(masses) + min(masses)) / 2
-        mass_var = (max(masses) - min(masses)) ** 2 / 12
-        dnn_cont_input_means = np.append(dnn_cont_input_means, [mass_mean], axis=0)
-        dnn_cont_input_vars = np.append(dnn_cont_input_vars, [mass_var], axis=0)
-    if regression_cfg and regression_cfg.parameterize_mass:
-        reg_cont_input_names.append("mass")
-
-    # handle spins
-    spins = sorted(int(sample.spin) for sample in samples if sample.spin >= 0)
-    if parameterize_spin_any:
-        assert len(spins) > 0
-        combined_cat_input_names.append("spin")
-    if parameterize_spin:
-        cat_input_names.append("spin")
-        dnn_cat_input_indices.append(len(combined_cat_input_names) - 1)
-        # add to possible embedding values
-        possible_cat_input_values.append(embedding_expected_inputs["spin"])
-    if regression_cfg and regression_cfg.parameterize_spin:
-        reg_cat_input_names.append("spin")
-
     with device:
-        # live transformation of inputs to inject spin and mass for backgrounds
-        def transform(inst, cont_inputs, cat_inputs, labels, weights):
-            if parameterize_spin:
-                # the mass is the last continuous feature
-                neg_mass = cont_inputs[:, -1] < 0
-                cont_inputs[:, -1][neg_mass] = np.random.choice(masses, size=neg_mass.sum())
-            if parameterize_spin:
-                # the spin is the last categorical feature
-                neg_spin = cat_inputs[:, -1] < 0
-                cat_inputs[:, -1][neg_spin] = np.random.choice(spins, size=neg_spin.sum())
-            return cont_inputs, cat_inputs, labels, weights
-
         # build datasets
         dataset_train = MultiDataset(
             data=zip(zip(cont_inputs_train, cat_inputs_train, labels_train, event_weights_train), batch_weights),
             batch_size=batch_size,
             kind="train",
-            transform_data=transform,
             seed=seed,
         )
         dataset_valid = MultiDataset(
@@ -644,7 +556,6 @@ def train(
             batch_size=validation_batch_size or batch_size,
             kind="valid",
             yield_valid_rest=True,
-            transform_data=transform,
             seed=seed,
         )
 
@@ -1050,140 +961,6 @@ def train(
             return_dict=True,
         )
 
-        if plot_cm or plot_roc:
-            y_true_list = []
-            y_pred_list = []
-            s = 0
-            i = 0
-
-            for batch in dataset_valid.create_keras_generator(input_names=["cont_input", "cat_input"]):
-                pred = model.predict(batch[0])
-                y_true_list.append(batch[1])
-                y_pred_list.append(pred)
-                if s > len(batch[1]) or i > 5:
-                    break
-                s = len(batch[1])
-                i += 1
-
-            y_true = np.concatenate(y_true_list, axis=0)
-            y_pred = np.concatenate(y_pred_list, axis=0)
-        
-
-        if not os.path.exists(model_dir):
-            print(model_dir)
-            os.makedirs(model_dir)
-
-        if save_history:
-            try:
-                with open(os.path.join(model_dir, 'training_history.json'), 'w') as f:
-                    json.dump(history.history, f)
-            except Exception as e:
-                print("No history saved due to exception: ", e)
-
-        if plot_roc:
-            try:
-                fpr = [i for i in range(n_classes)]
-                tpr = [i for i in range(n_classes)]
-                roc_auc = [i for i in range(n_classes)]
-                colors = ['blue', 'red', 'green', 'purple', 'orange', 'brown']
-                cats = ["ggHH", "TT", "DY", "qqHH"]
-                
-                for i in range(n_classes):
-                    fpr[i], tpr[i], _ = roc_curve(y_true[:, i], y_pred[:, i])
-                    roc_auc[i] = auc(fpr[i], tpr[i])
-
-                plt.figure(figsize=(8, 6))
-
-                for i, color in zip(range(n_classes), colors):
-                    plt.plot(fpr[i], tpr[i], color=color, lw=2,
-                    label=f'Class {cats[i]} (AUC = {roc_auc[i]:.2f})')
-
-                # plt.clf()
-                # plt.plot(fpr, tpr, color='blue', lw=2, label=f'ROC Curve (AUC = {roc_auc:.2f})')
-                plt.plot([0, 1], [0, 1], color='gray', linestyle='--')  # Diagonal line
-                plt.xlim([0.0, 1.0])
-                plt.ylim([0.0, 1.05])
-                plt.xlabel('False Positive Rate')
-                plt.ylabel('True Positive Rate')
-                plt.title('ROC Curve')
-                plt.legend(loc='lower right')
-                plt.savefig(os.path.join(model_dir, 'auc.png'))
-
-            except Exception as e:
-                print("No plot saved due to exception: ", e)
-
-        if plot_cm:
-            try: 
-                y_pred_classes = np.argmax(y_pred, axis=1)
-                y_true_classes = np.argmax(y_true, axis=1)
-                # Classification report
-                print("\nClassification Report:\n")
-                print(classification_report(y_true_classes, y_pred_classes))
-                plt.clf()
-                conf_matrix = confusion_matrix(y_true_classes, y_pred_classes)
-                # Normalise
-                cmrow = conf_matrix.astype('float') / conf_matrix.sum(axis=1)[:, np.newaxis]
-                plt.figure(figsize=(10, 8))
-                sns.heatmap(cmrow, annot=True, fmt='.2f', cmap='Blues', xticklabels=["ggHH", "TT", "DY", "qqHH"], yticklabels=["ggHH", "TT", "DY", "qqHH"])
-                plt.xlabel('Predicted Label')
-                plt.ylabel('True Label')
-                plt.title('Confusion Matrix')
-                plt.savefig(os.path.join(model_dir, 'confusion_matrix_row_normalized.png'))
-
-                plt.clf()
-                cmcol = conf_matrix.astype('float') / conf_matrix.sum(axis=0)[np.newaxis, :]
-                plt.figure(figsize=(10, 8))
-                sns.heatmap(cmcol, annot=True, fmt='.2f', cmap='Blues', xticklabels=["ggHH", "TT", "DY", "qqHH"], yticklabels=["ggHH", "TT", "DY", "qqHH"])
-                plt.xlabel('Predicted Label')
-                plt.ylabel('True Label')
-                plt.title('Confusion Matrix')
-                plt.savefig(os.path.join(model_dir, 'confusion_matrix_col_normalized.png'))
-            
-            except Exception as e:
-                print("No plot saved due to exception: ", e)
-            
-        if plot_ternary:
-            try:
-                plt.clf()
-                HH_like_events = y_pred[y_true[:, 0] == 1]
-                DY_like_events = y_pred[y_true[:, 1] == 1]
-                # TT_like_events = y_pred[y_true[:, 2] == 1]
-
-                HH_like_events = HH_like_events / HH_like_events.sum(axis=1)[:, None]
-                DY_like_events = DY_like_events / DY_like_events.sum(axis=1)[:, None]
-                TT_like_events = TT_like_events / TT_like_events.sum(axis=1)[:, None]
-                fig, ax = plt.subplots(figsize=(8, 8))
-                ternary_ax = ternary.TernaryAxesSubplot(scale=1, ax=ax)
-                ternary_ax.boundary()
-                ternary_ax.gridlines(multiple=0.2, color="gray", linestyle="dotted")
-                ternary_ax.scatter(HH_like_events, marker="o", s=10, color="red", alpha=0.5)
-                ternary_ax.scatter(DY_like_events, marker="o", s=10, color="green", alpha=0.5)
-                ternary_ax.scatter(TT_like_events, marker="o", s=10, color="blue", alpha=0.5)
-                ternary_ax.ticks(axis='lbr', multiple=0.2, fontsize=15, linewidth=1, tick_formats="%.1f", offset=0.015)
-                ternary_ax.bottom_axis_label("HH score (x-axis)", color="black", fontsize=20, offset=-0.02)
-                ternary_ax.right_axis_label("DY score (y-axis)", color="black", fontsize=20, offset=0.12)
-                ternary_ax.left_axis_label("TT score (z-axis)", color="black", fontsize=20, offset=0.12)
-                ternary_ax.set_axis_limits({'b': (0, 1), 'l': (0, 1), 'r': (0, 1)})
-                ternary_ax.get_axes().axis('off')
-                ternary_ax.clear_matplotlib_ticks()
-                plt.tight_layout()
-                plt.savefig(os.path.join(model_dir, 'ternary.png'))
-            except Exception as e:
-                print("No plot saved due to exception: ", e)
-
-        if plot_loss:
-            try:
-                plt.clf()
-                plt.plot(history.history['loss'], label='Train Loss')
-                plt.plot(history.history['val_loss'], label='Validation Loss')
-                plt.title('Training History')
-                plt.xlabel('Epochs')
-                plt.ylabel('Loss')
-                plt.legend()
-                plt.savefig(os.path.join(model_dir, 'loss.png'))
-            except Exception as e:
-                print("No plot save due to exception: ", e)
-
         # model saving
         def save_model(path):
             print(f"saving model at {path}")
@@ -1212,8 +989,11 @@ def train(
             # save an accompanying json file with hyper-parameters, input names and other info
             meta = {
                 "model_name": model_name,
-                "sample_names": [sample.skim_name for sample in samples],
+                "sample_names": [sample.key for sample in samples],
+                "loaded_sample_names": loaded_sample_keys,
+                "batch_weights": dict(zip(loaded_sample_keys, map(float, batch_weights))),
                 "class_names": class_names,
+                "selections": selections,
                 "input_names": {
                     "cont": combined_cont_input_names,
                     "cat": combined_cat_input_names,
@@ -1235,8 +1015,7 @@ def train(
                     "learning_rate": learning_rate,
                     "optimizer": optimizer,
                     "final_learning_rate": float(model.optimizer.lr.numpy()),
-                    "parameterize_spin": parameterize_spin,
-                    "parameterize_mass": parameterize_mass,
+                    "parameterize_year": parameterize_year,
                     "regression_set": regression_set,
                     "lbn_set": lbn_set,
                 },
@@ -1264,48 +1043,125 @@ def train(
             print(f"saving at default path failed: {e}")
             model_path = save_model(os.path.join(model_fallback_dir, model_name))
 
-    # create shap plot
+        # training history, stored next to the model
+        if save_history:
+            try:
+                with open(os.path.join(model_path, "training_history.json"), "w") as f:
+                    json.dump({k: list(map(float, v)) for k, v in history.history.items()}, f)
+            except Exception as e:
+                print("no history saved due to exception: ", e)
+
+        # predictions on the full validation set, with event weights that resemble the class composition in training
+        x_cont_valid = np.concatenate(cont_inputs_valid, axis=0)
+        x_cat_valid = np.concatenate(cat_inputs_valid, axis=0)
+        y_true = np.concatenate(labels_valid, axis=0)
+        w_valid = np.concatenate(event_weights_valid, axis=0)[:, 0]
+        y_pred = model.predict(
+            {"cont_input": x_cont_valid, "cat_input": x_cat_valid},
+            batch_size=validation_batch_size or batch_size,
+            verbose=0,
+        )
+        y_true_classes = np.argmax(y_true, axis=1)
+        y_pred_classes = np.argmax(y_pred, axis=1)
+
+        def save_fig(fig, name):
+            fig.tight_layout()
+            fig.savefig(os.path.join(model_path, name))
+            plt.close(fig)
+
+        # output score distributions per node, split by true class
+        bins = np.linspace(0, 1, 41)
+        for i in range(n_classes):
+            fig, ax = plt.subplots(figsize=(8, 6))
+            for j in range(n_classes):
+                m = y_true_classes == j
+                ax.hist(
+                    y_pred[m, i], bins=bins, weights=w_valid[m], density=True, histtype="step", lw=2,
+                    label=f"true {ordered_class_names[j]}",
+                )
+            ax.set_xlabel(f"{ordered_class_names[i]} output")
+            ax.set_ylabel("Normalized events")
+            ax.set_yscale("log")
+            ax.legend()
+            save_fig(fig, f"output_{ordered_class_names[i]}.png")
+
+        if plot_roc:
+            # one-vs-rest roc curves per class
+            fig, ax = plt.subplots(figsize=(8, 6))
+            colors = plt.get_cmap("tab10")
+            for i in range(n_classes):
+                fpr, tpr, _ = roc_curve(y_true[:, i], y_pred[:, i], sample_weight=w_valid)
+                ax.plot(fpr, tpr, color=colors(i), lw=2, label=f"{ordered_class_names[i]} (AUC = {auc(fpr, tpr):.3f})")
+            ax.plot([0, 1], [0, 1], color="gray", linestyle="--")
+            ax.set_xlim([0.0, 1.0])
+            ax.set_ylim([0.0, 1.05])
+            ax.set_xlabel("False positive rate")
+            ax.set_ylabel("True positive rate")
+            ax.set_title("ROC curves (one vs. rest, validation)")
+            ax.legend(loc="lower right")
+            save_fig(fig, "roc.png")
+
+        if plot_cm:
+            print("\nclassification report (validation, weighted):\n")
+            print(classification_report(
+                y_true_classes,
+                y_pred_classes,
+                labels=range(n_classes),
+                target_names=ordered_class_names,
+                sample_weight=w_valid,
+                zero_division=0,
+            ))
+            conf_matrix = confusion_matrix(
+                y_true_classes, y_pred_classes, labels=range(n_classes), sample_weight=w_valid,
+            ).astype(float)
+            for axis, norm_name in [(1, "row"), (0, "col")]:
+                norm = conf_matrix.sum(axis=axis, keepdims=True)
+                cm = np.divide(conf_matrix, norm, out=np.zeros_like(conf_matrix), where=norm != 0)
+                fig, ax = plt.subplots(figsize=(10, 8))
+                sns.heatmap(
+                    cm, annot=True, fmt=".2f", cmap="Blues", ax=ax,
+                    xticklabels=ordered_class_names, yticklabels=ordered_class_names,
+                )
+                ax.set_xlabel("Predicted label")
+                ax.set_ylabel("True label")
+                ax.set_title(f"Confusion matrix ({'rows' if axis == 1 else 'columns'} normalized)")
+                save_fig(fig, f"confusion_matrix_{norm_name}_normalized.png")
+
+        if plot_loss:
+            try:
+                fig, ax = plt.subplots(figsize=(8, 6))
+                for key, label in [("loss", "train loss"), ("val_loss", "validation loss"), ("val_ce", "validation ce")]:
+                    if key in history.history:
+                        ax.plot(history.history[key], label=label)
+                ax.set_xlabel(f"Epoch ({validate_every} batches)")
+                ax.set_ylabel("Loss")
+                ax.legend()
+                save_fig(fig, "loss.png")
+            except Exception as e:
+                print("no loss plot saved due to exception: ", e)
+
+    # create shap plots (permutation importance) on a random subset of validation events
     if not skip_shap_plots:
-        # this only takes the first batch for now since that already takes soo long
-        x_val = np.hstack([np.concatenate(cont_inputs_valid, axis=0), np.concatenate(cat_inputs_valid, axis=0)])
-        # y_val = np.concatenate(labels_valid, axis=0)
-        event_weights_val = np.concatenate(event_weights_valid, axis=0)
+        import shap
 
-        # x_val, y_val, weights = dataset_valid.get_validation_data()
-        feature_names = cont_input_names + cat_input_names
+        rng = np.random.default_rng(seed)
+        idx = rng.choice(len(x_cont_valid), size=min(n_shap_events, len(x_cont_valid)), replace=False)
+        n_cont = x_cont_valid.shape[1]
+        x_shap = np.hstack([x_cont_valid[idx], x_cat_valid[idx].astype(np.float32)])
+        feature_names = combined_cont_input_names + combined_cat_input_names
 
-        def caller(X, model=model, n_cont=len(cont_input_names)):
-            X_cont, X_cat = X[:, :n_cont], X[:, n_cont:]
-            return model([X_cont, X_cat], training=False)
+        def caller(x):
+            return model([x[:, :n_cont].astype(np.float32), x[:, n_cont:].astype(np.int32)], training=False).numpy()
 
-        explainer = shap.explainers.Permutation(caller, x_val, feature_names=feature_names)
-        shap_values = explainer(x_val)
-
-        # only plot for first class
-        shap.plots.bar(shap_values[:, :, 0], show=False, max_display=15)
-        plt.tight_layout()
-        plt.savefig(os.path.join(model_path, "shap_feat_hh_importances.pdf"))
-
-        # shap.plots.bar(shap_values[:, :, 1], show=False, max_display=15)
-        # plt.tight_layout()
-        # plt.savefig(os.path.join(model_path, "shap_feat_dy_importances.pdf"))
-
-        # shap.plots.bar(shap_values[:, :, 2], show=False, max_display=15)
-        # plt.tight_layout()
-        # plt.savefig(os.path.join(model_path, "shap_feat_tt_importances.pdf"))
-
-        plt.clf()
-        shap.plots.bar(shap_values[:, :, 0], show=False, max_display=150)
-        plt.tight_layout()
-        plt.savefig(os.path.join(model_path, "shap_feat_hh_importances_all.pdf"))
-
-        # shap.plots.bar(shap_values[:, :, 1], show=False, max_display=150)
-        # plt.tight_layout()
-        # plt.savefig(os.path.join(model_path, "shap_feat_dy_importances_all.pdf"))
-
-        # shap.plots.bar(shap_values[:, :, 2], show=False, max_display=150)
-        # plt.tight_layout()
-        # plt.savefig(os.path.join(model_path, "shap_feat_tt_importances_all.pdf"))
+        explainer = shap.explainers.Permutation(caller, x_shap, feature_names=feature_names)
+        shap_values = explainer(x_shap)
+        for i, class_name in enumerate(ordered_class_names):
+            for max_display, postfix in [(15, ""), (len(feature_names), "_all")]:
+                plt.clf()
+                shap.plots.bar(shap_values[:, :, i], show=False, max_display=max_display)
+                plt.tight_layout()
+                plt.savefig(os.path.join(model_path, f"shap_{class_name}{postfix}.pdf"))
+                plt.close("all")
 
     return model, model_path
 

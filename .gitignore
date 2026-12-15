@@ -15,6 +15,9 @@
 *.json
 *.yaml
 *.pb
+*.keras
+*.tgz
+*.part
 *.txt
 !requirements.txt
 *.out
@@ -22,6 +25,7 @@
 *.law
 *.vscode
 *.ipynb
+.ipynb_checkpoints
 __pycache__
 dist
 build
@@ -29,8 +33,11 @@ tmp
 store
 software
 data
-test*
+/test*
 models
-tautaunn/check_binning.py
-tautaunn/check_datacards.py
-tautaunn/fix_datacards.py
+
+# editor autosave / backup files (emacs, vim)
+\#*\#
+.\#*
+*~
+*.swp

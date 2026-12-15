@@ -18,8 +18,8 @@ class TrainingParameters(Task):
         description="custom model name",
     )
     model_prefix = luigi.Parameter(
-        default="hbtres",
-        description="custom model prefix; default: hbtres",
+        default="hbt",
+        description="custom model prefix; default: hbt",
     )
     model_suffix = luigi.Parameter(
         default=law.NO_STR,
@@ -104,39 +104,40 @@ class TrainingParameters(Task):
         description="validate every n batches; default: 500",
     )
     selection_set = luigi.ChoiceParameter(
-        default="new_baseline",
-        choices=list(cfg.selection_sets.keys()),
-        description="name of selection set; default: new_baseline",
+        default="baseline",
+        choices=[law.NO_STR] + list(cfg.selection_sets.keys()),
+        description="name of the selection set applied on top of the skim categories, empty for none; default: "
+        "baseline",
     )
     label_set = luigi.ChoiceParameter(
-        default="multi3",
+        default="multi4_singleH",
         choices=list(cfg.label_sets.keys()),
-        description="name of label set; default: multi3",
+        description="name of label set; default: multi4_singleH",
     )
     sample_set = luigi.ChoiceParameter(
-        default="default",
+        default="singleH2024_res1b+res2b_train",
         choices=list(cfg.sample_sets.keys()),
-        description="name of sample set; default: default",
+        description="name of sample set; default: singleH2024_res1b+res2b_train",
     )
     cont_feature_set = luigi.ChoiceParameter(
-        default="default_daurot_composite",
+        default="run3_v1",
         choices=list(cfg.cont_feature_sets.keys()),
-        description="name of continuous feature set; default: default_daurot_composite",
+        description="name of continuous feature set; default: run3_v1",
     )
     cat_feature_set = luigi.ChoiceParameter(
-        default="default_extended_pair",
+        default="run3_v1",
         choices=list(cfg.cat_feature_sets.keys()),
-        description="name of categorical feature set; default: default_extended_pair",
+        description="name of categorical feature set; default: run3_v1",
     )
     regression_set = luigi.ChoiceParameter(
         default=law.NO_STR,
         choices=[law.NO_STR] + list(cfg.regression_sets.keys()),
-        description="name of a regression set to use; default: v6_fi80_lbn_ft_lt20_lr1",
+        description="name of an optional tau regression set to use as pre-network; default: empty (none)",
     )
     lbn_set = luigi.ChoiceParameter(
-        default="default_daurot_fatjet_composite",
+        default="run3_v1",
         choices=[law.NO_STR] + list(cfg.lbn_sets.keys()),
-        description="name of a LBN set to use; default: default_daurot_fatjet_composite",
+        description="name of a LBN set to use; default: run3_v1",
     )
     skip_tensorboard = luigi.BoolParameter(
         default=False,
@@ -161,7 +162,7 @@ class TrainingParameters(Task):
             model_name=None if self.model_name in (None, "", law.NO_STR) else self.model_name,
             model_prefix=None if self.model_prefix in (None, "", law.NO_STR) else self.model_prefix,
             model_suffix=None if self.model_suffix in (None, "", law.NO_STR) else self.model_suffix,
-            selection_set=self.selection_set,
+            selection_set="none" if self.selection_set in (None, "", law.NO_STR) else self.selection_set,
             label_set=self.label_set,
             sample_set=self.sample_set,
             feature_set=f"{self.cont_feature_set}-{self.cat_feature_set}",
@@ -176,8 +177,6 @@ class TrainingParameters(Task):
             optimizer=self.optimizer,
             learning_rate=self.learning_rate,
             parameterize_year=False,
-            parameterize_spin=False,
-            parameterize_mass=False,
             regression_set="none" if self.regression_set in (None, "", law.NO_STR) else self.regression_set,
             fold_index=self.fold,
             seed=self.seed,
@@ -215,13 +214,21 @@ class Training(TrainingParameters):
         # prepare samples to use and corresponding class names
         class_names: dict[int, str] = {}
         samples: list[cfg.Sample] = []
+        assigned: dict[cfg.Sample, int] = {}
         for label, data in cfg.label_sets[self.label_set].items():
             class_names[label] = data["name"]
             loss_weight = 1.0 if label == 0 else self.background_weight
             for sample in cfg.sample_sets[self.sample_set]:
                 if any(match(sample.name, pattern) for pattern in data["sample_patterns"]):
+                    if sample in assigned:
+                        raise ValueError(
+                            f"sample {sample.key} matches the patterns of both labels {assigned[sample]} and {label}",
+                        )
+                    assigned[sample] = label
                     samples.append(sample.with_label_and_loss_weight(label, loss_weight))
-                    continue
+        unassigned = [s.key for s in cfg.sample_sets[self.sample_set] if s not in assigned]
+        if unassigned:
+            raise ValueError(f"samples of sample set {self.sample_set} without label in {self.label_set}: {unassigned}")
 
         # define arguments
         train_kwargs = dict(
@@ -239,7 +246,11 @@ class Training(TrainingParameters):
             clear_existing_tensorboard=True,
             model_dir=self.output()["saved_model"].parent.path,
             samples=samples,
-            selections=cfg.selection_sets[self.selection_set],
+            selections=(
+                None
+                if self.selection_set in (None, "", law.NO_STR)
+                else cfg.selection_sets[self.selection_set]
+            ),
             class_names=class_names,
             cont_input_names=cfg.cont_feature_sets[self.cont_feature_set],
             cat_input_names=cfg.cat_feature_sets[self.cat_feature_set],
@@ -260,8 +271,6 @@ class Training(TrainingParameters):
             max_epochs=self.max_epochs,
             validate_every=self.validate_every,
             parameterize_year=False,
-            parameterize_spin=False,
-            parameterize_mass=False,
             regression_set=None if self.regression_set in (None, "", law.NO_STR) else self.regression_set,
             lbn_set=None if self.lbn_set in (None, "", law.NO_STR) else self.lbn_set,
             n_folds=self.n_folds,

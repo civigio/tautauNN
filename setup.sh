@@ -33,17 +33,20 @@ action() {
         return 1
     fi
 
-    export TN_SKIMS_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_preEE"
-    export TN_SKIMS_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_postEE"
-    export TN_SKIMS_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_preBPix"
-    export TN_SKIMS_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_postBPix"
-    export TN_SKIMS_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2024_fullYear"
+    # only 2024 is used for now; to re-enable 2022/2023, uncomment these lines and the corresponding entries in
+    # tautaunn/config.py (skim_dirs, precounter_dirs, precounter_versions, luminosities, Sample.YEAR_FLAGS)
+    # export TN_SKIMS_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_preEE"
+    # export TN_SKIMS_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_postEE"
+    # export TN_SKIMS_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_preBPix"
+    # export TN_SKIMS_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_postBPix"
+    # compact copy (re-clustered baskets, see scripts/compact_skims.py); plain copy: /eos/user/g/gcividin/HHbbtautau/...
+    export TN_SKIMS_2024="/eos/user/g/gcividin/HHbbtautau_compact/MergeCategorization/run3_2024_fullYear"
 
-    export PRECOUNTER_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_preEE"
-    export PRECOUNTER_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2022_postEE"
-    export PRECOUNTER_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_preBPix"
-    export PRECOUNTER_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2023_postBPix"
-    export PRECOUNTER_2024="/eos/cms/store/group/phys_higgs/HHbbtautau/PreCounter/run3_2024_fullYear"
+    # export PRECOUNTER_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2022_preEE"
+    # export PRECOUNTER_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2022_postEE"
+    # export PRECOUNTER_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2023_preBPix"
+    # export PRECOUNTER_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2023_postBPix"
+    export PRECOUNTER_2024="/eos/user/g/gcividin/HHbbtautau/MergePreCounter/run3_2024_fullYear"
 
 
     #
@@ -56,12 +59,9 @@ action() {
     export TN_SOFTWARE_DIR="${TN_SOFTWARE_DIR:-${TN_DATA_DIR}/software}"
     export TN_CONDA_DIR="${TN_CONDA_DIR:-${TN_SOFTWARE_DIR}/conda}"
     export TN_JOB_DIR="${TN_JOB_DIR:-${TN_DATA_DIR}/jobs}"
-    export TN_DATACARD_CACHE_DIR="${TN_DATACARD_CACHE_DIR:-${TN_DATA_DIR}/datacard_cache}"
 
-    # transitional defaults (read at import time by config.py / some tasks), to be removed with the cleanup
+    # location of trained tau regression models (optional pre-network, see config.regression_sets)
     export TN_REG_MODEL_DIR="${TN_REG_MODEL_DIR:-${TN_DATA_DIR}/reg_models}"
-    export TN_STORE_DIR_TOBI="${TN_STORE_DIR_TOBI:-${TN_STORE_DIR}}"
-    export TN_STORE_DIR_MARCEL="${TN_STORE_DIR_MARCEL:-${TN_STORE_DIR}}"
 
     export TN_LOCAL_SCHEDULER="${TN_LOCAL_SCHEDULER:-true}"
     export TN_SCHEDULER_HOST="${TN_SCHEDULER_HOST:-${host_name}}"

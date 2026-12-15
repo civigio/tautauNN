@@ -82,7 +82,7 @@ class MultiDataset(object):
 
     def iter_train(self):
         # preparations
-        transform_data = self.transform_data if callable(self.transform_data) else (lambda self, x: x)
+        transform_data = self.transform_data if callable(self.transform_data) else (lambda inst, *arrays: arrays)
 
         # prepare indices for random sampling
         indices = [np.array([], dtype=np.int32) for _ in range(self.n_datasets)]
@@ -120,7 +120,7 @@ class MultiDataset(object):
 
     def iter_valid(self):
         # preparations
-        transform_data = self.transform_data if callable(self.transform_data) else (lambda self, x: x)
+        transform_data = self.transform_data if callable(self.transform_data) else (lambda inst, *arrays: arrays)
 
         # start iterating
         dataset_index = 0

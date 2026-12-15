@@ -17,7 +17,7 @@ class Ensemble(tf.keras.layers.Layer):
         super().__init__(**kwargs)
 
         self.model_dirs: str = model_dirs
-        self.models: list[tf.kers.Model] = []
+        self.models: list[tf.keras.Model] = []
 
     def load_model(self, model_dir: str) -> tf.keras.Model:
         return tf.saved_model.load(model_dir)
@@ -105,28 +105,3 @@ def export_ensemble(
         )
 
         print(f"saved ensemble model at {ensemble_dir}")
-
-
-if __name__ == "__main__":
-    # model save dir
-    this_dir: str = os.path.dirname(os.path.abspath(__file__))
-    model_dir: str = os.getenv("TN_MODEL_DIR", os.path.join(this_dir, "models"))
-
-    # model name to load
-    model_name: str = "hbtres_ED5_LU5x125_CTfcn_ACTelu_BNy_LT50_DO0_BS4096_LR3.0e-03_SPINy_MASSy_FI{fold}_SD{seed}_binary"
-
-    # where to save exported models
-    export_dir: str = os.getenv("TN_MODEL_DIR", os.path.join(this_dir, "models"))
-
-    # number of expected input features (including mass and spin as last features if those are parametrized)
-    n_cont_inputs: int = 55
-    n_cat_inputs: int = 6
-
-    # test fold 0 with a single seed
-    models_dirs = [
-        os.path.join(model_dir, model_name.format(fold=0, seed=seed))
-        for seed in [1]
-    ]
-    ensemble_name = model_name.format(fold=0, seed=0).replace("_SD0", "") + "_moe"
-    ensemble_dir = os.path.join(export_dir, ensemble_name)
-    export_ensemble(models_dirs, n_cont_inputs, n_cat_inputs, ensemble_dir)
