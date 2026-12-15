@@ -1,20 +1,26 @@
 # coding: utf-8
 
 """
-Copies merged skims (MergeCategorization) and merged precounters (MergePreCounter) of one era into a personal area,
-rewriting the ROOT trees with re-optimized baskets on the way. The original merged files contain only a few events per
-basket, which makes reading them ~100x slower and ~20x larger than necessary. The content (branches and values) is
-unchanged, which is verified for every file before it is moved to its destination.
+Copies merged skims (MergeCategorization) and merged precounters (MergePreCounter) of one era into a personal area.
+
+Many of the original merged skims contain only a few events per basket, which makes reading them up to ~100x slower
+(and the files larger) than necessary. Such files are rewritten with re-optimized baskets, and the rewritten file is
+compared with the original value by value (every leaf of every event) before it is moved to its destination. Files that
+are already well clustered (see --min-entries-per-basket) and empty files are copied as they are. All transfers are
+verified with adler32 checksums.
 
 Only nominal files (data_<N>.root) are copied, systematic variations (data_CMS_*.root) are skipped.
 Existing destination files are skipped, so the script can be re-run to resume or to add samples/categories.
 
+With --src-server / --dst-server, files are listed and transferred via xrootd instead of the eos mount, which is more
+robust (the mount of a node can show an outdated state of directories that were changed via xrootd).
+
 Requires ROOT and uproot, e.g. via
     source /cvmfs/sft.cern.ch/lcg/views/LCG_107/x86_64-el9-gcc13-opt/setup.sh
 
-Example:
-    python3 compact_skims.py --era run3_2024_fullYear --prod Prod_26_04 --precounter-version CentralNANOv15_v1 \
-        --categories res1b res2b --dst /eos/user/g/gcividin/tautauNN --dry-run
+Example (from the original location, which is the default --src):
+    python3 compact_skims.py --era run3_2024_fullYear --prod Prod_26_04 --categories res1b res2b \
+        --dst /eos/user/g/gcividin/HHbbtautau_compact --skip-precounters --dry-run
 """
 
 from __future__ import annotations

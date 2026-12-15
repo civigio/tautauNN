@@ -39,14 +39,14 @@ action() {
     # export TN_SKIMS_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2022_postEE"
     # export TN_SKIMS_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_preBPix"
     # export TN_SKIMS_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergeCategorization/run3_2023_postBPix"
-    # compact copy (re-clustered baskets, see scripts/compact_skims.py); plain copy: /eos/user/g/gcividin/HHbbtautau/...
+    # compact copy (re-clustered baskets, see scripts/compact_skims.py)
     export TN_SKIMS_2024="/eos/user/g/gcividin/HHbbtautau_compact/MergeCategorization/run3_2024_fullYear"
 
     # export PRECOUNTER_2022="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2022_preEE"
     # export PRECOUNTER_2022EE="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2022_postEE"
     # export PRECOUNTER_2023="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2023_preBPix"
     # export PRECOUNTER_2023BPix="/eos/cms/store/group/phys_higgs/HHbbtautau/MergePreCounter/run3_2023_postBPix"
-    export PRECOUNTER_2024="/eos/user/g/gcividin/HHbbtautau/MergePreCounter/run3_2024_fullYear"
+    export PRECOUNTER_2024="/eos/user/g/gcividin/HHbbtautau_compact/MergePreCounter/run3_2024_fullYear"
 
 
     #

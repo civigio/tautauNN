@@ -47,22 +47,23 @@ precounter `<PRECOUNTER_era>/<sample>/<version>/stats.json`.
 Only 2024 is used for now. The 2022/2023 entries are commented out in `setup.sh` and `tautaunn/config.py` and can be
 re-enabled there.
 
-For 2024, personal copies are used:
+For 2024, a personal copy in `/eos/user/g/gcividin/HHbbtautau_compact/` is used, made from the originals in
+`/eos/cms/store/group/phys_higgs/HHbbtautau/`:
 
-- `/eos/user/g/gcividin/HHbbtautau/`: plain copies of the nominal res1b, res2b and baseline_bResolved files of all
-  samples (`MergeCategorization`), and all precounters (`MergePreCounter`, read via `PRECOUNTER_2024`).
-- `/eos/user/g/gcividin/HHbbtautau_compact/`: the re-clustered skims of the same files, which are the ones actually read
-  (`TN_SKIMS_2024`).
+- `MergeCategorization/run3_2024_fullYear` (`TN_SKIMS_2024`): the nominal res1b, res2b and baseline_bResolved files of
+  all samples, with re-clustered baskets (see below),
+- `MergePreCounter/run3_2024_fullYear` (`PRECOUNTER_2024`): all precounters, as they are.
 
 The original merged skims store only a few events per basket for many samples, which makes reading them up to ~100x
 slower than necessary. `scripts/compact_skims.py` rewrites such files with optimized baskets (content verified value by
 value for every event and every branch) and copies already well-clustered files as they are (verified via checksum).
-Files that already exist in the destination are skipped, so it can be re-run to resume or to add samples and categories:
+Files that already exist in the destination are skipped, so it can be re-run to resume or to add samples and categories.
+By default, it reads from the original location, e.g. to add a category:
 
 ```shell
 source /cvmfs/sft.cern.ch/lcg/views/LCG_107/x86_64-el9-gcc13-opt/setup.sh
-python3 scripts/compact_skims.py --src /eos/user/g/gcividin/HHbbtautau --dst /eos/user/g/gcividin/HHbbtautau_compact \
-    --skip-precounters --categories res1b res2b baseline_bResolved --dry-run
+python3 scripts/compact_skims.py --dst /eos/user/g/gcividin/HHbbtautau_compact --skip-precounters \
+    --categories <category> --dry-run
 ```
 
 With `--src-server eosuser.cern.ch --dst-server eosuser.cern.ch`, files are listed and transferred via xrootd instead of
