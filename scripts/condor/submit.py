@@ -175,7 +175,9 @@ def main() -> int:
                         help="base directory for job files and logs, on AFS; default: %(default)s")
     parser.add_argument("--gb-per-core", type=float, default=3.0, help="memory per core; default: %(default)s")
     parser.add_argument("--no-prepare", action="store_true", help="no prepare jobs (caches already filled)")
-    parser.add_argument("--force", action="store_true", help="reuse an existing job directory of the campaign")
+    parser.add_argument("--force", action="store_true",
+                        help="submit again a campaign that was submitted before (e.g. after failures; done trainings "
+                        "are skipped)")
     parser.add_argument("--dry-run", action="store_true", help="write the job files, do not submit")
     args = parser.parse_args()
 
@@ -229,10 +231,16 @@ def main() -> int:
         print("nothing to submit")
         return 0
 
+    # a job directory that was only written by a dry run is reused; one whose DAG was submitted (condor_submit_dag
+    # leaves <dag>.condor.sub) keeps the logs of that submission and is only reused with --force
     job_dir = os.path.join(args.job_dir, name)
-    if os.path.exists(os.path.join(job_dir, f"{name}.dag")) and not args.force:
-        print(f"job directory {job_dir} exists already (earlier submission?), use --force or another --name")
+    submitted_before = os.path.exists(os.path.join(job_dir, f"{name}.dag.condor.sub"))
+    if submitted_before and not args.force:
+        print(f"campaign {name} was submitted before from {job_dir}: use --force to submit the trainings that are not "
+              "done yet (the logs are kept and appended to), or another --name")
         return 1
+    if os.path.exists(os.path.join(job_dir, f"{name}.dag")) and not submitted_before:
+        print(f"rewriting the job files of an earlier dry run in {job_dir}")
     os.makedirs(os.path.join(job_dir, "logs"), exist_ok=True)
     make_tarball(os.path.join(job_dir, "code.tgz"))
     exports = "\n".join(
@@ -303,9 +311,13 @@ def main() -> int:
     print(f"job directory: {job_dir} (logs in logs/<job>.out|err|log)")
     print(f"outputs: {os.environ['TN_STORE_DIR']}/Training/<version>/, cache: {os.environ['TN_TRAINING_CACHE_DIR']}")
     if args.dry_run:
-        print(f"dry run, submit with: cd {job_dir} && condor_submit_dag -batch-name {name} {dag_name}")
+        print("dry run: to submit, run the same command without --dry-run")
         return 0
-    subprocess.run(["condor_submit_dag", "-batch-name", name, dag_name], cwd=job_dir, check=True)
+    # -f: overwrite the files of the earlier submission and run the new DAG instead of a rescue DAG of the old one
+    subprocess.run(
+        ["condor_submit_dag", "-batch-name", name] + (["-f"] if submitted_before else []) + [dag_name],
+        cwd=job_dir, check=True,
+    )
     print(f"submitted, follow with: condor_q -dag -nobatch   (or tail {job_dir}/{dag_name}.dagman.out)")
     return 0
 

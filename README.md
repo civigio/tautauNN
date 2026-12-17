@@ -275,8 +275,9 @@ condor_q -dag -nobatch
   20-27 GB for baseline_bResolved. `"gpu": true` requests one GPU per training job.
 - A training job only succeeds if the model was written; failed nodes are retried once.
 - Outputs go to the normal store (`$TN_STORE_DIR/Training/<version>/`); job files and logs to
-  `~/tn_condor/<campaign>/` on AFS (`logs/<version>__f<fold>_s<seed>.{out,err,log}`, `<campaign>.dag.dagman.out`). An existing job
-  directory is not reused unless `--force` is given.
+  `~/tn_condor/<campaign>/` on AFS (`logs/<version>__f<fold>_s<seed>.{out,err,log}`, `<campaign>.dag.dagman.out`). The job files of
+  a dry run are simply rewritten by the next call; a campaign that was submitted is only submitted again with
+  `--force` (e.g. after failures: the trainings that are done are skipped, the logs are kept).
 
 `campaigns/smoke.json` is a technical test (two short trainings on `smoketest2024_res2b` sharing one prepare job).
 
