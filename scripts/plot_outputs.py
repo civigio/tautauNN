@@ -16,7 +16,11 @@ Presets need a single channel: the channel is read from the selection stored in 
 match the one of the preset. This holds for single-channel trainings (e.g. selection set tautau_v1) and for the
 <model>/heldout_categories/<category>_<channel>/ outputs of the training.
 
-Only numpy and matplotlib are needed. Examples:
+At the end, the tail ratio N(score >= 0.99) / N(score >= 0.75) of the node is printed per true class and weighting
+(--ratio-thresholds), on the selected events and independently of the binning; the training writes the same numbers
+for the HH node to HH_score_ratio.txt, so this is mainly for models trained before that.
+
+Only numpy, matplotlib and tautaunn/score_ratio.py are needed. Examples:
 
     python scripts/plot_outputs.py v1_etau_res1b/hbt_.../validation_predictions.npz --preset 2024_res1b_etau
     python scripts/plot_outputs.py <model>/heldout_categories/res2b_tautau/heldout_predictions.npz \
@@ -36,6 +40,9 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # tautaunn without setup.sh
+from tautaunn.score_ratio import score_ratio_table, format_score_ratio_table
 
 
 # channel name -> pairType (0 = mutau, 1 = etau, 2 = tautau, 6 = boosted tautau; checked on the skims)
@@ -103,6 +110,8 @@ def main() -> int:
     parser.add_argument("--phys-hh-pattern", default="ggHH_kl_1_kt_1_c2_0", help="HH samples used for phys weights")
     parser.add_argument("--output-dir", default=None, help="where to save plots (default: next to the npz)")
     parser.add_argument("--tag", default=None, help="suffix of the plot names")
+    parser.add_argument("--ratio-thresholds", default="0.75,0.99",
+                        help="low,high: print N(score >= high) / N(score >= low) per class (default: 0.75,0.99)")
     parser.add_argument("--detail-bins", type=int, default=1, help="print the class breakdown of the last N bins")
     args = parser.parse_args()
 
@@ -239,6 +248,19 @@ def main() -> int:
         fig.savefig(path)
         plt.close(fig)
         print(f"saved {path}")
+
+    # tail ratio of the node per true class, on the selected events (independent of the binning)
+    thresholds = tuple(float(t) for t in args.ratio_thresholds.split(","))
+    if len(thresholds) != 2 or thresholds[0] >= thresholds[1]:
+        print("--ratio-thresholds must be low,high")
+        return 1
+    table = score_ratio_table(
+        scores[selected], label[selected], class_names, {w: v[selected] for w, v in weightings.items()}, thresholds,
+    )
+    print("\n" + format_score_ratio_table(
+        table, f"=== {args.preset or ''} {args.node} node, tail ratio (phys: HH from '{args.phys_hh_pattern}' only) ===",
+        thresholds,
+    ))
     return 0
 
 

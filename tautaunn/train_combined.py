@@ -39,6 +39,7 @@ from tautaunn.config import (
     precounter_versions, luminosities, cross_sections,
 )
 from tautaunn.lbn import LBNLayer, LBNInputSelection
+from tautaunn.score_ratio import score_ratio_table, format_score_ratio_table, format_ratio
 
 this_dir = os.path.dirname(os.path.realpath(__file__))
 
@@ -152,6 +153,9 @@ def train(
     # scripts/plot_outputs.py --preset); training samples of other categories (e.g. baseline_bResolved) are additionally
     # loaded in these categories, held-out fold only (cached separately); None to split by the training categories
     heldout_eval_categories: list[str] | None = ["res1b", "res2b"],
+    # (low, high): for the HH node and each true class, N(score >= high) / N(score >= low) on the held-out fold,
+    # written to HH_score_ratio.txt (general and per category x channel) and to meta.json (result_heldout)
+    score_ratio_thresholds: tuple[float, float] = (0.75, 0.99),
     # number of the fold to train for
     fold_index: int = 0,
     # fraction of events to use for validation, relative to number of events in the training folds
@@ -1300,6 +1304,24 @@ def train(
 
         plot_node_outputs(y_pred, y_true_classes, w_plot, model_path, "held-out fold")
 
+        # tail ratio of the HH node per true class, see score_ratio_thresholds
+        hh_ratio = None
+        if "HH" in ordered_class_names:
+            hh_ratio = {"thresholds": list(score_ratio_thresholds)}
+            try:
+                table = score_ratio_table(
+                    y_pred[:, ordered_class_names.index("HH")], y_true_classes, ordered_class_names,
+                    {"comp": w_plot, "raw": np.ones(len(w_plot))}, score_ratio_thresholds,
+                )
+                hh_ratio["general"] = table
+                with open(os.path.join(model_path, "HH_score_ratio.txt"), "w") as f:
+                    f.write(format_score_ratio_table(
+                        table, "HH node, held-out fold (all categories and channels); comp = composition weights "
+                        "as in output_HH.png, raw = MC events", score_ratio_thresholds,
+                    ) + "\n")
+            except Exception as e:
+                print("no HH score ratio saved due to exception: ", e)
+
         # the held-out fold split into the evaluation categories x channels (pairType input), each in
         # heldout_categories/<category>_<channel>/ with
         #   heldout_predictions.npz  same format as above, w_phys = expected events (see write_heldout_categories)
@@ -1348,15 +1370,29 @@ def train(
                     "pair_type": extra["cat"][:, pair_type_index],
                     "phys_w": extra["phys_w"],
                 })
-            write_heldout_categories(
+            category_ratios = write_heldout_categories(
                 model_path=model_path,
                 eval_sets=eval_sets,
                 class_names=ordered_class_names,
                 plot_node_outputs=plot_node_outputs,
                 bins=output_bins,
+                score_ratio_thresholds=score_ratio_thresholds,
             )
+            if hh_ratio is not None and category_ratios:
+                hh_ratio["categories"] = category_ratios
         except Exception as e:
             print("no per-category held-out outputs saved due to exception: ", e)
+
+        # HH score ratios into meta.json (after the per-category meta.json files, which copy the general one)
+        if hh_ratio is not None:
+            try:
+                with open(os.path.join(model_path, "meta.json")) as f:
+                    meta = json.load(f)
+                meta["result_heldout"]["hh_score_ratio"] = hh_ratio
+                with open(os.path.join(model_path, "meta.json"), "w") as f:
+                    json.dump(meta, f, indent=4)
+            except Exception as e:
+                print("HH score ratio not added to meta.json due to exception: ", e)
 
         if plot_roc:
             # one-vs-rest roc curves per class
@@ -1448,7 +1484,8 @@ def write_heldout_categories(
     class_names: list[str],
     plot_node_outputs,
     bins: np.ndarray,
-) -> None:
+    score_ratio_thresholds: tuple[float, float] = (0.75, 0.99),
+) -> dict[str, Any]:
     """
     Writes the held-out predictions per category x channel, see the comment at the call in train(). *eval_sets* has one
     entry per sample and category with its key, category, label, yield (all folds, all channels), batch weight (of
@@ -1458,11 +1495,13 @@ def write_heldout_categories(
         w_phys  yield * genWeight * puWeight / their sum over the held-out events of the sample, so that the held-out
                 events of a sample add up to its full yield and each channel receives its weighted share; without
                 per-event weights (old caches), the yield is shared uniformly
+    Also writes the HH score ratio (see score_ratio_thresholds in train()) per category x channel and returns it as
+    {"<category>_<channel>": table}.
     """
     channel_names = {0: "mutau", 1: "etau", 2: "tautau"}
     if not eval_sets:
         print("no held-out events in the evaluation categories")
-        return
+        return {}
     keys = [e["key"] for e in eval_sets]
     n_per_sample = np.array([len(e["scores"]) for e in eval_sets], dtype=np.int64)
     event_sample = np.repeat(np.arange(len(eval_sets)), n_per_sample)
@@ -1497,6 +1536,7 @@ def write_heldout_categories(
     categories = sorted(set(event_category.tolist()))
     channels = [pt for pt in channel_names if (pair_type == pt).any()]
     subsets = {}
+    ratios = {}
     for category in categories:
         for pt in channels:
             m = (event_category == category) & (pair_type == pt)
@@ -1525,14 +1565,43 @@ def write_heldout_categories(
                 f"held-out fold, events of category {category} passing the training selection with pairType == {pt}; "
                 "'selections' only marks the channel, the training selection is in 'training_selections'"
             )
+            ratios[name] = score_ratio_table(
+                scores[m, hh_label], true_classes[m], class_names,
+                {"comp": w_comp[m], "phys": w_phys_plot[m], "raw": np.ones(int(m.sum()))}, score_ratio_thresholds,
+            )
+            sub_meta["hh_score_ratio"] = {"thresholds": list(score_ratio_thresholds), "table": ratios[name]}
             with open(os.path.join(sub_dir, "meta.json"), "w") as f:
                 json.dump(sub_meta, f, indent=4)
+            with open(os.path.join(sub_dir, "HH_score_ratio.txt"), "w") as f:
+                f.write(format_score_ratio_table(
+                    ratios[name], f"HH node, held-out fold, {name}; comp = composition weights as in output_HH.png, "
+                    f"phys = expected events{' (HH: kl=1 only)' if sm_hh else ''}, raw = MC events",
+                    score_ratio_thresholds,
+                ) + "\n")
             plot_node_outputs(scores[m], true_classes[m], w_comp[m], sub_dir, f"held-out fold, {name}")
             subsets[(category, pt)] = m
             print(f"held-out {name}: {int(m.sum())} events")
 
     if not subsets:
-        return
+        return ratios
+
+    # summary of the HH score ratios: one column per category x channel
+    low, high = score_ratio_thresholds
+    names = list(ratios)
+    lines = [
+        f"HH node, held-out fold: N(score >= {high:g}) / N(score >= {low:g}) per true class and category x channel",
+        "(n/a: no event above the low threshold; details and event counts in <category>_<channel>/HH_score_ratio.txt)",
+        "",
+    ]
+    for wname in ["comp", "phys", "raw"]:
+        lines.append(f"weights: {wname}")
+        lines.append(f"  {'true class':<12s} " + " ".join(f"{n:>13s}" for n in names))
+        for cname in class_names:
+            vals = [ratios[n][wname][cname]["ratio"] for n in names]
+            lines.append(f"  {cname:<12s} " + " ".join(f"{format_ratio(v):>13s}" for v in vals))
+        lines.append("")
+    with open(os.path.join(cat_dir, "HH_score_ratio_summary.txt"), "w") as f:
+        f.write("\n".join(lines))
 
     # comparison of the HH node, rows = categories, columns = channels
     colors = plt.get_cmap("tab10")
@@ -1571,6 +1640,8 @@ def write_heldout_categories(
         fig.tight_layout()
         fig.savefig(os.path.join(cat_dir, f"HH_node_comparison_{kind}.png"))
         plt.close(fig)
+
+    return ratios
 
 
 def create_model(
