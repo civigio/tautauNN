@@ -92,7 +92,7 @@ def train(
     clear_existing_tensorboard: bool = True,
     model_dir: str = model_dir,
     model_fallback_dir: str | None = model_fallback_dir,
-    samples: list[Sample] = sample_sets["singleH2024_res1b+res2b_train"],
+    samples: list[Sample] = sample_sets["singleH2024_baseline_bresolved__noHbb_train"],
     # names of classes
     class_names: dict[int, str] = {
         label: data["name"] for label, data in label_sets["multi4_singleH"].items()

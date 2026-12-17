@@ -115,9 +115,9 @@ class TrainingParameters(Task):
         description="name of label set; default: multi4_singleH",
     )
     sample_set = luigi.ChoiceParameter(
-        default="singleH2024_res1b+res2b_train",
+        default="singleH2024_baseline_bresolved__noHbb_train",
         choices=list(cfg.sample_sets.keys()),
-        description="name of sample set; default: singleH2024_res1b+res2b_train",
+        description="name of sample set; default: singleH2024_baseline_bresolved__noHbb_train",
     )
     cont_feature_set = luigi.ChoiceParameter(
         default="run3_v1",

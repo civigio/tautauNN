@@ -259,6 +259,14 @@ sample_sets = {
         Sample("TTH*", year="2024", category="res1b", version="Prod_26_04", label=4),
         Sample("TTH*", year="2024", category="res2b", version="Prod_26_04", label=4),
     ],
+    "singleH2024_baseline_bresolved__noHbb_train": [
+        Sample("GluGluHToTauTau", year="2024", category="baseline_bResolved", version="Prod_26_04", label=3),
+        Sample("VBFHToTauTau", year="2024", category="baseline_bResolved", version="Prod_26_04", label=3),
+        Sample("ggHH*", year="2024", category="baseline_bResolved", version="Prod_26_04", label=0),
+        Sample("DYto2Tau*", year="2024", category="baseline_bResolved", version="Prod_26_04", label=2),
+        Sample("TTto*", year="2024", category="baseline_bResolved", version="Prod_26_04", label=1),
+        Sample("TTH*", year="2024", category="baseline_bResolved", version="Prod_26_04", label=4),
+    ],
 }
 
 # label information
