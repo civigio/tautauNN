@@ -27,6 +27,22 @@ from law.util import human_duration
 epsilon = 1e-6
 
 
+def atomic_pickle_dump(obj: Any, path: str) -> None:
+    """
+    Writes *obj* to *path* via a temporary file in the same directory that is renamed at the end, so that parallel
+    jobs sharing a cache directory never see (or overwrite each other with) half-written files.
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp_path = f"{path}.tmp{os.getpid()}_{int(time.time() * 1e6)}"
+    try:
+        with open(tmp_path, "wb") as f:
+            pickle.dump(obj, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
 def read_precounter(precounter_dir: str, sample, precounter_version: str) -> dict[str, float]:
     """
     Reads the merged precounter of a sample, i.e. <precounter_dir>/<sample>/<version>/stats.json, and returns a dict
@@ -90,10 +106,13 @@ def load_sample_root(
     # potentially read from cache
     cache_path = get_cache_path(cache_dir, data_dir, sample, features, selections, max_events, precounter_version)
     if cache_path and os.path.exists(cache_path):
-        with open(cache_path, "rb") as f:
-            feature_vecs = pickle.load(f)
-        print(f"loaded {len(feature_vecs):_} events from cache")
-        return feature_vecs
+        try:
+            with open(cache_path, "rb") as f:
+                feature_vecs = pickle.load(f)
+            print(f"loaded {len(feature_vecs):_} events from cache")
+            return feature_vecs
+        except Exception as e:
+            print(f"unreadable cache file {cache_path} ({e}), loading again ... ", end="", flush=True)
 
     # read the normalization
     precounter = read_precounter(precounter_dir, sample, precounter_version)
@@ -144,9 +163,7 @@ def load_sample_root(
 
     # save to cache
     if cache_path:
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        with open(cache_path, "wb") as f:
-            pickle.dump(feature_vecs, f)
+        atomic_pickle_dump(feature_vecs, cache_path)
 
     return feature_vecs
 

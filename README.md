@@ -30,6 +30,7 @@ Main environment variables (see `setup.sh`):
 | `PRECOUNTER_<era>` | merged precounters per era (`MergePreCounter/<era>`) |
 | `TN_DATA_DIR` | base directory for outputs, caches and software (default: `data/` in the repository) |
 | `TN_STORE_DIR` | law task outputs (default: `$TN_DATA_DIR/store`) |
+| `TN_TRAINING_CACHE_DIR` | training data cache, shared by all trainings and batch jobs (default: `$TN_DATA_DIR/training_cache`) |
 | `TN_REG_MODEL_DIR` | trained tau regression models (optional, see below) |
 
 
@@ -82,6 +83,9 @@ law.cfg                       law configuration (task modules, scheduler, jobs)
 requirements.txt              pinned Python dependencies
 scripts/compact_skims.py      copy and re-cluster merged skims
 scripts/validate_inputs.py    check the network inputs of a sample set before a training
+scripts/plot_outputs.py       re-binning of an output node (e.g. with the datacard bin edges) and yield tables
+scripts/publish_training.py   publish the plots of trainings on the personal website (pages in web/)
+scripts/condor/               submission of training campaigns to HTCondor (submit.py, job_helper.py, campaigns/)
 tautaunn/
     config.py                 eras, samples, labels, features, selections, LBN and regression settings
     util.py                   sample loading and normalization, dynamic columns, helpers
@@ -101,6 +105,8 @@ tautaunn/
 
 - **Samples** (`sample_sets`), all 2024:
   - `singleH2024_res1b+res2b_train`: categories res1b and res2b (the default),
+  - `singleH2024_res1b+res2b_noHbb_train`: the same without the H→bb single Higgs samples,
+  - `singleH2024_res1b_train`, `singleH2024_res2b_train`: a single category,
   - `singleH2024_baseline_bresolved_train`: the same samples in the category baseline_bResolved, for comparison (this
     category is not the union of res1b and res2b, so both trainings should be compared on a common reference sample),
   - `smoketest2024_res2b`: a small set for technical tests (res2b only, without TTto2L2Nu and the H→bb single Higgs
@@ -143,7 +149,8 @@ law run Training --version smoketest --sample-set smoketest2024_res2b --max-epoc
 **Memory.** All events are kept in memory during a training. While loading, the current loader temporarily needs several
 copies of the largest sample: the peak is about 2 GB for `smoketest2024_res2b`, about 12 GB for
 `singleH2024_res1b+res2b_train` and 20-25 GB for `singleH2024_baseline_bresolved_train` (TTto2L2Nu alone has 12 M events
-after the selection there). Full trainings should therefore not be run on (shared) lxplus login nodes.
+after the selection there). Full trainings should therefore not be run on (shared) lxplus login nodes, but on HTCondor
+(see below).
 
 
 ## Training
@@ -156,33 +163,223 @@ law run Training --version <version> --fold 0 --seed 1
 
 The defaults correspond to the configuration above (`--sample-set singleH2024_res1b+res2b_train`,
 `--label-set multi4_singleH`, `--selection-set baseline`, `--cont-feature-set run3_v1`, `--cat-feature-set run3_v1`,
-`--lbn-set run3_v1`, no tau regression pre-network). Architecture and optimization are set via parameters such as
-`--units`, `--connection-type`, `--activation`, `--l2-norm`, `--dropout-rate`, `--batch-norm`, `--batch-size`,
-`--optimizer` and `--learning-rate`; see `law run Training --help`.
+`--lbn-set run3_v1`, no tau regression pre-network) and to the hyperparameters of the v1 trainings:
+`--units 128,128,256,256,256,128,128 --connection-type dense --activation elu --embedding-output-dim 10 --batch-norm
+--l2-norm 500 --dropout-rate 0.3 --batch-size 4096 --optimizer adamw --learning-rate 1e-3`, with a validation every
+500 batches (`--validate-every`). Trainings end by early stopping; `--max-epochs` (default 10000, an "epoch" being one
+validation step) only caps them, the v1 trainings used `--max-epochs 100`. Any of them can be changed on the command
+line; see `law run Training --help`.
 
-> **Note:** the hyperparameters of the first Run3 trainings are still to be decided. The command example of the old
-> README (from the VBF-tuned version) used e.g. `--units 128,128,256,256,256,128,128 --l2-norm 500
-> --dropout-rate 0.3`, together with set names that no longer exist.
+Events are split into 5 folds by `event % 5`. The model of fold *f* uses the other four folds, of which a random 25%
+is the validation set (learning rate halving after 10 and early stopping after 50 validations without improvement,
+`--learning-rate-patience`, `--early-stopping-patience`; a validation every `--validate-every 500` batches). Fold *f*
+itself is the **held-out fold**: it is used neither for the training nor for the model selection, and all final plots
+are made on it. Within each class, the HH samples (kl benchmarks) are drawn equally often and all other samples
+proportionally to their expected yield (`equal_weight_labels` in `train_combined.py`); all classes contribute equally
+to each batch.
 
-Events are split into 5 folds by `event % 5`: the model of fold *f* is trained (and validated) on the other four folds
-and never sees events of fold *f*. Within each class, signal-like samples (HH, single H) are drawn equally often and
-backgrounds proportionally to their expected yield; all classes contribute equally to each batch.
+At the beginning, a table of all samples with their number of training, validation and held-out events, expected
+yield and batch weight is printed. The loaded inputs are cached in `$TN_DATA_DIR/training_cache` (`alldata_<hash>.pkl`)
+and reused by trainings with identical data settings (samples, selection, inputs, fold and seed), which then skip the
+loading.
 
-At the beginning, a table of all samples with their number of training and validation events, expected yield and batch
-weight is printed. The loaded inputs are cached in `$TN_DATA_DIR/training_cache` and reused by trainings with identical
-data settings (samples, selection, inputs, fold and seed), which then skip the loading.
+The output directory `$TN_STORE_DIR/Training/<version>/<model_name>/` contains:
 
-The output directory `$TN_STORE_DIR/Training/<version>/<model_name>/` contains the model (TF SavedModel and
-`model.keras`), `meta.json` (inputs, samples, batch weights, selection, hyperparameters, final validation metrics), the
-training history and validation plots: one-vs-rest ROC curves (`roc.png`), confusion matrices normalized per row and
-column, the output distribution of every node split by true class (`output_<class>.png`) and the loss (`loss.png`).
-All validation plots use the full validation set, weighted to the class composition seen in training.
+- the model (TF SavedModel and `model.keras`) and `meta.json` (inputs, samples with their event counts and yields, batch
+  weights, selection, hyperparameters, final metrics on the validation set and on the held-out fold),
+- `training_history.json` and `loss.png`,
+- plots on the held-out fold, weighted to the class composition seen in training: one-vs-rest ROC curves (`roc.png`),
+  confusion matrices normalized per row and column, the output distribution of every node split by true class
+  (`output_<class>.png`, 40 bins),
+- `validation_predictions.npz` and `heldout_predictions.npz`: per event the scores, true class, sample, composition
+  weight (`w_comp`) and expected events (`w_phys`), for the re-binning below,
+- `heldout_categories/<category>_<channel>/` for res1b/res2b x etau/mutau/tautau: the held-out predictions of that
+  category and channel (`w_phys` from the per-event generator and pileup weights), a `meta.json` marking the channel
+  and the `output_<class>.png` plots, plus `HH_node_comparison_{shapes,expected}.png` with the HH node in all six.
+  Boosted 𝛕𝛕 (pairType 6) is not part of the split. For trainings on other categories (e.g. baseline_bResolved), the
+  held-out fold of the same samples in res1b and res2b is loaded in addition (the fold depends only on the event
+  number, so these events are unseen as well) and cached in `heldout_extra_<hash>.pkl`; the categories are set by
+  `heldout_eval_categories` in `train_combined.py`.
 
-Ensembles over seeds, for all folds:
+**Re-binning.** `scripts/plot_outputs.py` (numpy and matplotlib only) bins one node with given edges, or with the bin
+edges of the prefit datacards for a category and channel (`--preset`), prints the content of every bin per class for
+the composition weights, the expected events (HH: SM point kl=1 only) and the raw counts, with the percentages of the
+last `--detail-bins` bins, and saves `output_<node>_rebinned_{comp,phys}_<preset>.png` next to the npz:
 
 ```shell
-law run ExportEnsembleWrapper --version <version> --folds 0,1,2,3,4 --seeds 1,2,3,4,5
+python scripts/plot_outputs.py <model_dir>/heldout_categories/res2b_tautau/heldout_predictions.npz \
+    --preset 2024_res2b_tautau --detail-bins 3
 ```
+
+Keep in mind that the held-out fold is a fifth of the events, so each MC event carries a large expected yield in the
+tables (e.g. several DY events); empty background bins at high scores are mostly limited by MC statistics.
+
+**Website.** `python scripts/publish_training.py --version <version>` copies the plots, `meta.json` and the history of
+all trainings of a version to the personal website (`/eos/user/g/gcividin/www/tautauNN_training/`).
+
+**Ensembles.** `ExportEnsemble` averages the models of several **seeds** of one fold (SavedModel, `model.keras` and a
+frozen graph `frozen.pb` for C++); `ExportEnsembleWrapper` makes one ensemble per fold. Which fold's ensemble scores an
+event (`event % 5`) is up to the application. Hyperparameters that the trainings changed from the defaults must be
+given again (otherwise the task looks for other model names), and missing trainings are run first. The defaults are `--seeds 1:6` and
+`--folds 0:5`, i.e. 25 trainings, so always give both explicitly:
+
+```shell
+law run ExportEnsembleWrapper --version <version> --folds 0,1,2,3,4 --seeds 1,2,3,4,5 [<changed hyperparameters>]
+```
+
+> **Note:** the model name encodes the layer widths only as `<number of layers>x<first width>` (e.g. `LU7x128` for
+> `128,128,256,256,256,128,128`), so trainings that differ only in the other widths get the same name: use different
+> versions for them.
+
+
+## Training on HTCondor
+
+Campaigns of trainings are submitted with `scripts/condor/submit.py` as one HTCondor DAG, on lxplus from the checkout
+after `source setup.sh`. A campaign is a JSON file with parameters common to all trainings, optional resources and one
+entry per training (its version and the parameters that differ); parameter names are the ones of
+`law run Training --help` with underscores:
+
+```json
+{
+    "common": {"sample_set": "singleH2024_res1b+res2b_train", "selection_set": "baseline"},
+    "condor": {"memory_gb": 16, "max_runtime_h": 12, "gpu": false},
+    "trainings": [
+        {"version": "v2_fold0", "fold": 0},
+        {"version": "v2_fold0_lr3e-3", "fold": 0, "learning_rate": 0.003},
+        {"version": "v2_bres_fold0", "fold": 0, "sample_set": "singleH2024_baseline_bresolved_train",
+         "condor": {"memory_gb": 30}},
+        {"version": "v2_ensemble", "folds": [0, 1, 2, 3, 4], "seeds": [1, 2, 3, 4, 5]}
+    ]
+}
+```
+
+```shell
+python scripts/condor/submit.py scripts/condor/campaigns/<campaign>.json --dry-run   # check, write the job files
+python scripts/condor/submit.py scripts/condor/campaigns/<campaign>.json             # submit
+condor_q -dag -nobatch
+```
+
+- An entry with `folds` and/or `seeds` expands into one training per fold and seed with the same version, as needed
+  by `ExportEnsembleWrapper` (the last entry above = 25 trainings, see `campaigns/example_ensemble.json`).
+- Every training is parsed by law before the submission: unknown parameters or values stop the submission, and
+  trainings whose output exists already are skipped.
+- The code is frozen: a snapshot of the checkout is sent to every job, so the code can be edited (or synced) while jobs
+  are queued or running.
+- Trainings that read the same samples (sample set, selection, inputs; any fold, seed or hyperparameters) share the
+  caches in `$TN_TRAINING_CACHE_DIR` (default `data/training_cache` on EOS). One prepare job per such group
+  (`scripts/condor/job_helper.py prepare`) loads the samples from ROOT and caches them first, including the res1b/res2b
+  held-out events of trainings on other categories, and the trainings of the group follow once it is done. With `--no-prepare`, the trainings load the data themselves (only sensible when
+  the caches exist).
+- Resources: `memory_gb` per job (campaign default or per training); CERN batch enforces about 3 GB per core, so
+  `request_cpus = ceil(memory / 3 GB)` and the TensorFlow threads follow it. Measured peaks: ~13 GB for res1b+res2b,
+  20-27 GB for baseline_bResolved. `"gpu": true` requests one GPU per training job.
+- A training job only succeeds if the model was written; failed nodes are retried once.
+- Outputs go to the normal store (`$TN_STORE_DIR/Training/<version>/`); job files and logs to
+  `~/tn_condor/<campaign>/` on AFS (`logs/<version>__f<fold>_s<seed>.{out,err,log}`, `<campaign>.dag.dagman.out`). An existing job
+  directory is not reused unless `--force` is given.
+
+`campaigns/smoke.json` is a technical test (two short trainings on `smoketest2024_res2b` sharing one prepare job).
+
+
+## Tutorial: from trainings to ensembles
+
+A full set of models is one ensemble per fold, each the average of several seeds: 5 folds x 5 seeds = 25 trainings
+on HTCondor, then the export on lxplus. The steps below use the version `v2_ensemble`; replace it by your own.
+
+**1. Environment** (on lxplus, every new shell; only needed to submit and to export, not while jobs run):
+
+```shell
+cd /eos/user/g/gcividin/tautauNN
+source setup.sh
+```
+
+**2. Optional: quick tests.** Check a new sample set's inputs, and run a short training directly on lxplus (~10 min,
+~2 GB) or the condor chain end to end (`campaigns/smoke.json`, ~15 min):
+
+```shell
+python scripts/validate_inputs.py --sample-set <sample set>
+law run Training --version smoketest --sample-set smoketest2024_res2b --max-epochs 2 --validate-every 50
+python scripts/condor/submit.py scripts/condor/campaigns/smoke.json
+```
+
+Full trainings (13-27 GB, hours) do not belong on login nodes.
+
+**3. Campaign file** `scripts/condor/campaigns/v2_ensemble.json` (template: `campaigns/example_ensemble.json`). Give
+only what differs from the defaults of `law run Training --help`, with underscores:
+
+```json
+{
+    "common": {"sample_set": "singleH2024_res1b+res2b_train", "selection_set": "baseline"},
+    "condor": {"memory_gb": 16, "max_runtime_h": 12},
+    "trainings": [{"version": "v2_ensemble", "folds": [0, 1, 2, 3, 4], "seeds": [1, 2, 3, 4, 5]}]
+}
+```
+
+**4. Check, then submit.** The dry run validates every training with law (a misspelt parameter or sample set stops
+it) and lists the jobs: here 25 trainings in one dataset group, so one prepare job.
+
+```shell
+python scripts/condor/submit.py scripts/condor/campaigns/v2_ensemble.json --dry-run
+python scripts/condor/submit.py scripts/condor/campaigns/v2_ensemble.json
+```
+
+The lxplus session can be closed after the submission: the DAG runs in the batch system, with a frozen copy of the
+code and your renewed Kerberos credentials.
+
+**5. Follow** (from any lxplus node, no `setup.sh` needed):
+
+```shell
+condor_q -dag -nobatch
+tail ~/tn_condor/v2_ensemble/v2_ensemble.dag.dagman.out        # ends with "EXITING WITH STATUS 0"
+less ~/tn_condor/v2_ensemble/logs/v2_ensemble__f0_s1.out       # one job's output
+grep -E "return value|Memory \(MB\)" ~/tn_condor/v2_ensemble/logs/*.log
+```
+
+If jobs failed (e.g. out of memory: raise `memory_gb`), fix the cause and run `submit.py` again with `--force`: the
+finished trainings are skipped. `condor_rm <DAG cluster id>` stops a whole campaign.
+
+**6. Look at the trainings.** Each model is in `$TN_STORE_DIR/Training/v2_ensemble/<model>/` as soon as its job ends
+(see [Training](#training) for the files). Re-binning with the datacard edges for the six categories:
+
+```shell
+M=$TN_STORE_DIR/Training/v2_ensemble/<model>
+for c in res1b res2b; do for ch in etau mutau tautau; do
+    python scripts/plot_outputs.py $M/heldout_categories/${c}_${ch}/heldout_predictions.npz \
+        --preset 2024_${c}_${ch} --detail-bins 3
+done; done
+python scripts/publish_training.py --version v2_ensemble     # website
+```
+
+**7. Check that all trainings exist** before exporting. `--print-status 2` runs nothing; every `Training` line must say
+`existent`, otherwise the export would run the missing trainings on the login node:
+
+```shell
+law run ExportEnsembleWrapper --version v2_ensemble --folds 0,1,2,3,4 --seeds 1,2,3,4,5 --print-status 2
+```
+
+**8. Export** on lxplus (a few minutes per fold). `ExportEnsemble` averages the seeds of **one** fold,
+`ExportEnsembleWrapper` does it for every fold:
+
+```shell
+law run ExportEnsemble --version v2_ensemble --fold 0 --seeds 1,2,3,4,5                 # one fold
+law run ExportEnsembleWrapper --version v2_ensemble --folds 0,1,2,3,4 --seeds 1,2,3,4,5 # all folds
+```
+
+Repeat every setting that the campaign changed from the defaults (e.g. `--sample-set ... --learning-rate 0.003`),
+otherwise the tasks look for other model names; always give `--folds` and `--seeds` (defaults `0:5` and `1:6`).
+
+**9. Use.** The ensembles are in `$TN_STORE_DIR/ExportEnsemble/v2_ensemble/<model ending FI<f>_SDx5>/`: SavedModel and
+`model.keras` (inputs `cont_input`, `cat_input`, 5 softmax outputs) and `frozen.pb` for C++. Score each event with the
+ensemble of its own fold, `event % 5`, so that no event is scored by a network that saw it in training.
+
+**Pitfalls**
+
+- law skips a training whose output exists and does not notice code changes: retrain with new code under a new version.
+- Model names keep only `<layers>x<first width>` of `--units`: trainings that differ only in other widths need
+  different versions.
+- Empty background bins at high scores in the held-out tables are mostly MC statistics (the held-out fold is a fifth
+  of the events).
+- Long interactive work on lxplus belongs in `tmux` on a fixed node (e.g. `lxplus983`), not on the `lxplus` alias.
 
 
 ## Tau regression

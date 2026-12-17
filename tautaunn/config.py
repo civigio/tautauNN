@@ -245,6 +245,20 @@ sample_sets = {
         Sample("TTto*", year="2024", category="baseline_bResolved", version="Prod_26_04", label=1),
         Sample("TTH*", year="2024", category="baseline_bResolved", version="Prod_26_04", label=4),
     ],
+    "singleH2024_res1b+res2b_noHbb_train": [
+        Sample("GluGluHToTauTau", year="2024", category="res1b", version="Prod_26_04", label=3),
+        Sample("GluGluHToTauTau", year="2024", category="res2b", version="Prod_26_04", label=3),
+        Sample("VBFHToTauTau", year="2024", category="res1b", version="Prod_26_04", label=3),
+        Sample("VBFHToTauTau", year="2024", category="res2b", version="Prod_26_04", label=3),
+        Sample("ggHH*", year="2024", category="res1b", version="Prod_26_04", label=0),
+        Sample("ggHH*", year="2024", category="res2b", version="Prod_26_04", label=0),
+        Sample("DYto2Tau*", year="2024", category="res1b", version="Prod_26_04", label=2),
+        Sample("DYto2Tau*", year="2024", category="res2b", version="Prod_26_04", label=2),
+        Sample("TTto*", year="2024", category="res1b", version="Prod_26_04", label=1),
+        Sample("TTto*", year="2024", category="res2b", version="Prod_26_04", label=1),
+        Sample("TTH*", year="2024", category="res1b", version="Prod_26_04", label=4),
+        Sample("TTH*", year="2024", category="res2b", version="Prod_26_04", label=4),
+    ],
 }
 
 # label information
@@ -344,19 +358,20 @@ selection_sets = {
             "((pairType == 6) & (dau2_tauIdVSjet >= 0.984) & (dau1_tauIdVSjet >= 0.984) & (deltaRtautau > 0.05))"
         ),
     ],
-    # per-channel signal region selections (same cuts as the baseline, restricted to a single pairType)
+    # per-channel signal region selections (same cuts as the baseline, restricted to a single pairType;
+    # pairType 0 = mutau, 1 = etau, 2 = tautau, 6 = boosted tautau)
     "etau_v1": [
         "isOS == 1",
         "PuppiMET_covXX >= 0",
         "PuppiMET_covYY >= 0",
-        "pairType == 0",
+        "pairType == 1",
         "dau2_tauIdVSjet >= 5",
     ],
     "mutau_v1": [
         "isOS == 1",
         "PuppiMET_covXX >= 0",
         "PuppiMET_covYY >= 0",
-        "pairType == 1",
+        "pairType == 0",
         "dau2_tauIdVSjet >= 5",
     ],
     "tautau_v1": [

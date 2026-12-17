@@ -12,6 +12,7 @@ import hashlib
 from collections import defaultdict
 from getpass import getuser
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
 import matplotlib
 matplotlib.use("Agg")
@@ -29,7 +30,9 @@ from tautaunn.tf_util import (
     get_device, ClassificationModelWithValidationBuffers, L2Metric, ReduceLRAndStop, CycleLR, EmbeddingEncoder,
     LivePlotWriter, FadeInLayer,
 )
-from tautaunn.util import load_sample_root, calc_new_columns, create_model_name, transform_data_dir_cache, get_indices
+from tautaunn.util import (
+    load_sample_root, calc_new_columns, create_model_name, transform_data_dir_cache, get_indices, atomic_pickle_dump,
+)
 from tautaunn.config import (
     Sample, activation_settings, dynamic_columns, embedding_expected_inputs, regression_sets, cont_feature_sets,
     cat_feature_sets, lbn_sets, sample_sets, label_sets, expand_samples, skim_dirs, precounter_dirs,
@@ -98,7 +101,7 @@ def train(
         "event", "genWeight", "puWeight",
     ],
     # labels whose samples are drawn equally often within the class (instead of proportionally to their yield)
-    equal_weight_labels: list[int] = [0, 3],
+    equal_weight_labels: list[int] = [0],
     # optional selections to apply before training (None to use the skim categories as they are)
     selections: str | list[str] | dict[str, list[str]] | None = None,
     # categorical input features for the network
@@ -106,11 +109,11 @@ def train(
     # continuous input features to the network
     cont_input_names: list[str] = cont_feature_sets["run3_v1"],
     # number of layers and units
-    units: list[int] = [128] * 5,
+    units: list[int] = [128, 128, 256, 256, 256, 128, 128],
     # connection type, "fcn", "res", or "dense"
-    connection_type: str = "fcn",
+    connection_type: str = "dense",
     # dimension of the embedding layer output will be embedding_output_dim x len(cat_input_names)
-    embedding_output_dim: int = 5,
+    embedding_output_dim: int = 10,
     # activation function after each hidden layer
     activation: str = "elu",
     # scale for the l2 loss term (which is already normalized to the number of weights)
@@ -124,19 +127,19 @@ def train(
     # validation batch size, when 0, use the same as batch_size
     validation_batch_size: int = 0,
     # name of the optimizer to use
-    optimizer: str = "adam",
+    optimizer: str = "adamw",
     # learning rate to start with
     learning_rate: float = 1e-3,
     # half the learning rate if the validation loss hasn't improved in this many validation steps
     learning_rate_patience: int = 10,
     # stop training if the validation loss hasn't improved since this many validation steps
-    early_stopping_patience: int = 15,
+    early_stopping_patience: int = 50,
     # whether or not to use cyclical learning rate with default settings
     cycle_lr: bool = False,
     # maximum number of epochs to even cap early stopping
     max_epochs: int = 10000,
     # how frequently to calulcate the validation loss
-    validate_every: int = 1200,
+    validate_every: int = 500,
     # add the year of the sample as a categorical input
     parameterize_year: bool = False,
     # the name of a regression config set to use
@@ -145,6 +148,10 @@ def train(
     lbn_set: str | None = "run3_v1",
     # number of folds
     n_folds: int = 5,
+    # categories in which the held-out fold is evaluated per channel at the end (heldout_categories/, for
+    # scripts/plot_outputs.py --preset); training samples of other categories (e.g. baseline_bResolved) are additionally
+    # loaded in these categories, held-out fold only (cached separately); None to split by the training categories
+    heldout_eval_categories: list[str] | None = ["res1b", "res2b"],
     # number of the fold to train for
     fold_index: int = 0,
     # fraction of events to use for validation, relative to number of events in the training folds
@@ -165,6 +172,9 @@ def train(
     save_history: bool = True,
     # additional information stored in meta.json under "task" (e.g. names of the sets used by the law task)
     extra_meta: dict[str, Any] | None = None,
+    # only load the data and write the caches (training cache and held-out evaluation cache), then return None;
+    # used by the prepare jobs of scripts/condor/submit.py
+    cache_only: bool = False,
 ) -> tuple[tf.keras.Model, str] | None:
     # expand sample patterns (e.g. "TTto*") into one sample per skim directory
     samples = expand_samples(samples, skim_dirs=data_dirs)
@@ -303,6 +313,11 @@ def train(
     cat_inputs_train, cat_inputs_valid = [], []
     labels_train, labels_valid = [], []
     event_weights_train, event_weights_valid = [], []
+    # held-out fold (event % n_folds == fold_index): never used in the training, only for the final outputs
+    cont_inputs_heldout, cat_inputs_heldout, labels_heldout, event_weights_heldout = [], [], [], []
+    # per-event genWeight * puWeight of the held-out fold, for the expected events per category and channel (None when
+    # loaded from a cache written before they were stored, then the sample yield is shared uniformly among its events)
+    phys_event_weights_heldout: list[np.ndarray] | None = []
 
     # keep track of yield factors per sample key
     yield_factors: dict[str, float] = {}
@@ -320,7 +335,7 @@ def train(
     data_is_cached = False
     if cache_dir:
         cache_key = [
-            "v3",  # bump to invalidate existing caches after format changes
+            "v4",  # bump to invalidate existing caches after format changes
             tuple(sample.hash_values for sample in samples),
             tuple(precounter_versions[year] for year in sorted(years)),
             tuple(luminosities[year] for year in sorted(years)),
@@ -345,6 +360,7 @@ def train(
         # read data from cache
         print(f"loading all data from {cache_file}")
         with open(cache_file, "rb") as f:
+            cache_data = pickle.load(f)
             (
                 cont_inputs_train,
                 cont_inputs_valid,
@@ -356,7 +372,17 @@ def train(
                 event_weights_valid,
                 yield_factors,
                 loaded_sample_keys,
-            ) = pickle.load(f)
+                cont_inputs_heldout,
+                cat_inputs_heldout,
+                labels_heldout,
+                event_weights_heldout,
+            ) = cache_data[:14]
+            # optional item, missing in caches written before
+            phys_event_weights_heldout = cache_data[14] if len(cache_data) > 14 else None
+            if phys_event_weights_heldout is None:
+                print("cache has no per-event weights of the held-out fold, the expected events per category and "
+                      "channel share each sample yield uniformly among its held-out events")
+            del cache_data
 
     else:
         print(f"dataset is not cached, loading samples to write {cache_file}")
@@ -434,6 +460,16 @@ def train(
             event_weights_train.append(event_weights[train_indices][..., None])
             event_weights_valid.append(event_weights[valid_indices][..., None])
 
+            # held-out fold, kept for the final outputs (may be empty for very small samples)
+            heldout_indices = np.where(last_digit == fold_index)[0]
+            cont_inputs_heldout.append(cont_inputs[heldout_indices])
+            cat_inputs_heldout.append(cat_inputs[heldout_indices])
+            labels_heldout.append(labels[heldout_indices])
+            event_weights_heldout.append(event_weights[heldout_indices][..., None])
+            phys_event_weights_heldout.append(
+                (rec["puWeight"].astype(np.float64) * rec["genWeight"].astype(np.float64))[heldout_indices],
+            )
+
             # store the expected yield of the sample in this category for later use:
             # lumi * xsec * sum(selected weights) / sum(generated weights), where xsec defaults to the generator
             # cross section nweightedevents / nevents, in which case it simplifies to lumi * sum(selected) / nevents
@@ -459,10 +495,91 @@ def train(
                 event_weights_valid,
                 yield_factors,
                 loaded_sample_keys,
+                cont_inputs_heldout,
+                cat_inputs_heldout,
+                labels_heldout,
+                event_weights_heldout,
+                phys_event_weights_heldout,
             )
-            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
-            with open(cache_file, "wb") as f:
-                pickle.dump(cache_data, f)
+            atomic_pickle_dump(cache_data, cache_file)
+
+    # held-out fold of the training samples in evaluation categories they were not trained in (e.g. res1b and res2b
+    # for a training on baseline_bResolved); the fold only depends on the event number, so these events are unseen
+    # even if they are also part of a training category; used only for the outputs per category and channel
+    sample_keys_all = {sample.key for sample in samples}
+    eval_extra_samples: list[tuple[Sample, str]] = []
+    for sample in samples:
+        if sample.key not in loaded_sample_keys:
+            continue
+        for category in (heldout_eval_categories or []):
+            eval_sample = replace(sample, category=category)
+            if category != sample.category and eval_sample.key not in sample_keys_all:
+                eval_extra_samples.append((eval_sample, sample.key))
+    # eval sample key -> dict with training key, category, label, yield, inputs and genWeight * puWeight per event
+    heldout_extra: dict[str, dict[str, Any]] = {}
+    if eval_extra_samples:
+        extra_cache_file = None
+        if cache_dir:
+            extra_hash = hashlib.sha256(str([
+                cache_key, [(s.hash_values, k) for s, k in eval_extra_samples],
+            ]).encode("utf-8")).hexdigest()[:10]
+            extra_cache_file = os.path.join(cache_dir, f"heldout_extra_{extra_hash}.pkl")
+        if extra_cache_file and os.path.exists(extra_cache_file):
+            print(f"loading held-out events of the evaluation categories from {extra_cache_file}")
+            with open(extra_cache_file, "rb") as f:
+                heldout_extra = pickle.load(f)
+        else:
+            print(f"loading the held-out fold of {len(eval_extra_samples)} samples in the evaluation categories "
+                  f"{heldout_eval_categories}")
+            for eval_sample, train_key in eval_extra_samples:
+                try:
+                    rec = load_sample_root(
+                        data_dirs[eval_sample.year],
+                        precounter_dirs[eval_sample.year],
+                        eval_sample,
+                        list(columns_to_read),
+                        selections[eval_sample.year],
+                        cache_dir=cache_dir,
+                    )
+                except FileNotFoundError as e:
+                    print(f"WARNING: no held-out evaluation of {eval_sample.key}: {e}")
+                    continue
+                if not len(rec):
+                    continue
+                rec = calc_new_columns(rec, {name: dynamic_columns[name] for name in dyn_names})
+                w = rec["puWeight"].astype(np.float64) * rec["genWeight"].astype(np.float64)
+                if eval_sample.name in cross_sections:
+                    xsec_norm = cross_sections[eval_sample.name] / rec["sum_weights"][0]
+                else:
+                    xsec_norm = 1.0 / rec["n_gen_events"][0]
+                held = rec["event"].astype(np.int64) % n_folds == fold_index
+                cont = flatten_rec(rec[held][combined_cont_input_names], np.float32)
+                cat = flatten_rec(rec[held][combined_cat_input_names], np.int32)
+                if parameterize_year_any:
+                    cat = np.append(cat, (np.ones(len(cat), dtype=np.int32) * eval_sample.year_flag)[:, None], axis=1)
+                finite = np.isfinite(cont).all(axis=1)
+                if not finite.all():
+                    print(f"WARNING: dropping {int((~finite).sum())} held-out events of {eval_sample.key} with "
+                          "non-finite inputs")
+                heldout_extra[eval_sample.key] = {
+                    "train_key": train_key,
+                    "category": eval_sample.category,
+                    "label": eval_sample.label,
+                    "yield": abs(luminosities[eval_sample.year] * xsec_norm * float(np.sum(w))),
+                    "cont": cont[finite],
+                    "cat": cat[finite],
+                    "phys_w": w[held][finite],
+                }
+                del rec
+            if extra_cache_file:
+                print(f"caching held-out events of the evaluation categories to {extra_cache_file}")
+                atomic_pickle_dump(heldout_extra, extra_cache_file)
+
+    if cache_only:
+        if not cache_dir:
+            raise ValueError("cache_only requires a cache_dir")
+        print("cache_only: data loaded and cached, stopping before the training")
+        return None
 
     # compute batch weights that ensures that each class is equally represented in each batch
     # and that samples within a class are weighted according to their yield
@@ -485,10 +602,16 @@ def train(
 
     # print the composition
     rows = [
-        [key, sample_labels[key], len(ew_t), len(ew_v), f"{yield_factors[key]:.4g}", f"{bw:.4f}"]
-        for key, ew_t, ew_v, bw in zip(loaded_sample_keys, event_weights_train, event_weights_valid, batch_weights)
+        [key, sample_labels[key], len(ew_t), len(ew_v), len(ew_h), f"{yield_factors[key]:.4g}", f"{bw:.4f}"]
+        for key, ew_t, ew_v, ew_h, bw in zip(
+            loaded_sample_keys, event_weights_train, event_weights_valid, event_weights_heldout, batch_weights,
+        )
     ]
-    print(tabulate(rows, headers=["Sample", "Label", "train", "valid", "Yield", "Batch weight"], tablefmt="github"))
+    print(tabulate(
+        rows,
+        headers=["Sample", "Label", "train", "valid", "heldout", "Yield", "Batch weight"],
+        tablefmt="github",
+    ))
 
     # compute weights to be applied to validation events to resemble the batch composition seen during training
     n_events_valid = list(map(len, event_weights_valid))
@@ -502,11 +625,20 @@ def train(
     for i in range(len(event_weights_valid)):
         event_weights_valid[i] = event_weights_valid[i] * composition_weights_valid[i]
 
+    # same composition weights for the held-out fold, computed from its own event counts
+    sum_events_heldout = sum(map(len, event_weights_heldout))
+    for i in range(len(event_weights_heldout)):
+        if len(event_weights_heldout[i]):
+            event_weights_heldout[i] = event_weights_heldout[i] * (
+                batch_weights[i] / len(event_weights_heldout[i]) * sum_events_heldout / sum_batch_weights
+            )
+
     # count number of training and validation events per class
     events_per_class = {
         label: (
             int(sum(sum(labels[:, label]) for labels in labels_train)),
             int(sum(sum(labels[:, label]) for labels in labels_valid)),
+            int(sum(sum(labels[:, label]) for labels in labels_heldout)),
         )
         for label in unique_labels
     }
@@ -818,11 +950,17 @@ def train(
 
         # some logs
         model.summary()
-        headers = ["Class (label)", "Total", "train", "valid"]
+        headers = ["Class (label)", "Total", "train", "valid", "heldout"]
         rows = []
-        for (label, (n_train, n_valid)), class_name in zip(events_per_class.items(), class_names.values()):
-            rows.append([f"{class_name} ({label})", n_train + n_valid, n_train, n_valid])
-        rows.append(["Total", len(dataset_train) + len(dataset_valid), len(dataset_train), len(dataset_valid)])
+        for (label, (n_train, n_valid, n_heldout)), class_name in zip(events_per_class.items(), class_names.values()):
+            rows.append([f"{class_name} ({label})", n_train + n_valid + n_heldout, n_train, n_valid, n_heldout])
+        rows.append([
+            "Total",
+            len(dataset_train) + len(dataset_valid) + sum_events_heldout,
+            len(dataset_train),
+            len(dataset_valid),
+            sum_events_heldout,
+        ])
         print("")
         print(tabulate(rows, headers=headers, tablefmt="github", intfmt="_"))
         print("")
@@ -963,6 +1101,22 @@ def train(
             return_dict=True,
         )
 
+        # the same metrics on the held-out fold, which was used neither for training nor for model selection
+        print("evaluating on the held-out fold")
+        x_cont_heldout = np.concatenate(cont_inputs_heldout, axis=0)
+        x_cat_heldout = np.concatenate(cat_inputs_heldout, axis=0)
+        y_true_heldout = np.concatenate(labels_heldout, axis=0)
+        w_heldout = np.concatenate(event_weights_heldout, axis=0)[:, 0]
+        results_heldout = model.evaluate(
+            x={"cont_input": x_cont_heldout, "cat_input": x_cat_heldout},
+            y=y_true_heldout,
+            sample_weight=w_heldout,
+            batch_size=validation_batch_size or batch_size,
+            return_dict=True,
+            verbose=0,
+        )
+        print("held-out: " + ", ".join(f"{k} {v:.5f}" for k, v in results_heldout.items()))
+
         # model saving
         def save_model(path):
             print(f"saving model at {path}")
@@ -998,11 +1152,13 @@ def train(
                         "class": class_names[sample_labels[key]],
                         "n_train": int(len(ew_t)),
                         "n_valid": int(len(ew_v)),
+                        "n_heldout": int(len(ew_h)),
                         "yield": float(yield_factors[key]),
                         "batch_weight": float(bw),
                     }
-                    for key, ew_t, ew_v, bw in zip(
-                        loaded_sample_keys, event_weights_train, event_weights_valid, batch_weights,
+                    for key, ew_t, ew_v, ew_h, bw in zip(
+                        loaded_sample_keys, event_weights_train, event_weights_valid, event_weights_heldout,
+                        batch_weights,
                     )
                 },
                 "sample_names": [sample.key for sample in samples],
@@ -1039,6 +1195,7 @@ def train(
                     **results_valid,
                     "steps_trained": int(model.optimizer.iterations.numpy()),
                 },
+                "result_heldout": dict(results_heldout),
             }
             if regression_cfg:
                 meta["input_names"]["reg_cont"] = reg_cont_input_names
@@ -1067,90 +1224,168 @@ def train(
             except Exception as e:
                 print("no history saved due to exception: ", e)
 
-        # predictions on the full validation set, with event weights that resemble the class composition in training
+        # per-event predictions on the full validation set and on the held-out fold, both with event weights that
+        # resemble the class composition in training, stored for later re-binning (see scripts/plot_outputs.py);
+        # w_phys is the sample yield shared uniformly among its events of the respective set
+        def predict_and_save(x_cont, x_cat, y_true_set, w_set, labels_list, file_name):
+            y_pred_set = model.predict(
+                {"cont_input": x_cont, "cat_input": x_cat},
+                batch_size=validation_batch_size or batch_size,
+                verbose=0,
+            )
+            n_set = np.array([len(l) for l in labels_list], dtype=np.int64)
+            try:
+                np.savez_compressed(
+                    os.path.join(model_path, file_name),
+                    scores=y_pred_set.astype(np.float32),
+                    label=np.argmax(y_true_set, axis=1).astype(np.int8),
+                    sample=np.repeat(np.arange(len(n_set), dtype=np.int16), n_set),
+                    w_comp=w_set.astype(np.float32),
+                    w_phys=np.repeat(
+                        [yield_factors[k] / max(n, 1) for k, n in zip(loaded_sample_keys, n_set)], n_set,
+                    ).astype(np.float32),
+                    sample_keys=np.array(loaded_sample_keys),
+                    sample_labels=np.array([sample_labels[k] for k in loaded_sample_keys], dtype=np.int8),
+                    yields=np.array([yield_factors[k] for k in loaded_sample_keys]),
+                    batch_weights=np.array(batch_weights),
+                    class_names=np.array(ordered_class_names),
+                )
+            except Exception as e:
+                print(f"no {file_name} saved due to exception: ", e)
+            return y_pred_set
+
         x_cont_valid = np.concatenate(cont_inputs_valid, axis=0)
         x_cat_valid = np.concatenate(cat_inputs_valid, axis=0)
-        y_true = np.concatenate(labels_valid, axis=0)
-        w_valid = np.concatenate(event_weights_valid, axis=0)[:, 0]
-        y_pred = model.predict(
-            {"cont_input": x_cont_valid, "cat_input": x_cat_valid},
-            batch_size=validation_batch_size or batch_size,
-            verbose=0,
+        predict_and_save(
+            x_cont_valid, x_cat_valid, np.concatenate(labels_valid, axis=0),
+            np.concatenate(event_weights_valid, axis=0)[:, 0], labels_valid, "validation_predictions.npz",
+        )
+
+        # all plots, the roc curves and the classification report below use the held-out fold
+        y_true = y_true_heldout
+        w_plot = w_heldout
+        y_pred = predict_and_save(
+            x_cont_heldout, x_cat_heldout, y_true, w_plot, labels_heldout, "heldout_predictions.npz",
         )
         y_true_classes = np.argmax(y_true, axis=1)
         y_pred_classes = np.argmax(y_pred, axis=1)
 
-	# store the per-event validation predictions for later re-binning (see scripts/plot_outputs.py), in the same
-        # format as scripts/predict_validation.py; w_phys isthe sample yield shared uniformly among its events
-        n_valid = np.array([len(l) for l in labels_valid], dtype=np.int64)
-        try:
-            np.savez_compressed(
-                os.path.join(model_path, "validation_predictions.npz"),
-                scores=y_pred.astype(np.float32),
-                label=y_true_classes.astype(np.int8),
-                sample=np.repeat(np.arange(len(n_valid), dtype=np.int16), n_valid),
-                w_comp=w_valid.astype(np.float32),
-                w_phys=np.repeat(
-                    [yield_factors[k] / n for k, n in zip(loaded_sample_keys, n_valid)], n_valid,
-                ).astype(np.float32),
-                sample_keys=np.array(loaded_sample_keys),
-                sample_labels=np.array([sample_labels[k] for k in loaded_sample_keys], dtype=np.int8),
-                yields=np.array([yield_factors[k] for k in loaded_sample_keys]),
-                batch_weights=np.array(batch_weights),
-                class_names=np.array(ordered_class_names),
-            )
-        except Exception as e:
-            print("no validation predictions saved due to exception: ", e)
-	
         def save_fig(fig, name):
             fig.tight_layout()
             fig.savefig(os.path.join(model_path, name))
             plt.close(fig)
 
-        # output score distributions per node, split by true class
-        bins = np.linspace(0, 1, 41)
-        for i in range(n_classes):
-            fig, ax = plt.subplots(figsize=(8, 6))
-            for j in range(n_classes):
-                m = y_true_classes == j
-                ax.hist(
-                    y_pred[m, i], bins=bins, weights=w_valid[m], density=True, histtype="step", lw=2,
-                    label=f"true {ordered_class_names[j]}",
-                )
-            ax.set_xlabel(f"{ordered_class_names[i]} output")
-            ax.set_ylabel("Normalized events")
-            ax.set_yscale("log")
-            ax.legend()
-            save_fig(fig, f"output_{ordered_class_names[i]}.png")
+        # output score distributions per node, split by true class (normalized shapes, composition weights)
+        output_bins = np.linspace(0, 1, 41)
+
+        def plot_node_outputs(scores, true_classes, weights, out_dir, title):
+            for i in range(n_classes):
+                fig, ax = plt.subplots(figsize=(8, 6))
+                for j in range(n_classes):
+                    m = true_classes == j
+                    if not m.any():
+                        continue
+                    ax.hist(
+                        scores[m, i], bins=output_bins, weights=weights[m], density=True, histtype="step", lw=2,
+                        label=f"true {ordered_class_names[j]}",
+                    )
+                ax.set_xlabel(f"{ordered_class_names[i]} output")
+                ax.set_ylabel("Normalized events")
+                ax.set_title(title)
+                ax.set_yscale("log")
+                ax.legend()
+                fig.tight_layout()
+                fig.savefig(os.path.join(out_dir, f"output_{ordered_class_names[i]}.png"))
+                plt.close(fig)
+
+        plot_node_outputs(y_pred, y_true_classes, w_plot, model_path, "held-out fold")
+
+        # the held-out fold split into the evaluation categories x channels (pairType input), each in
+        # heldout_categories/<category>_<channel>/ with
+        #   heldout_predictions.npz  same format as above, w_phys = expected events (see write_heldout_categories)
+        #   meta.json                the model's meta.json with "selections" restricted to the channel, so that the
+        #                            re-binning with datacard edges works: scripts/plot_outputs.py <npz> --preset ...
+        #   output_<node>.png        as the general ones (same binning, composition weights)
+        # plus heldout_categories/HH_node_comparison_{shapes,expected}.png (rows: categories, columns: channels);
+        # events of training categories are those of the held-out fold above, the others were loaded in addition;
+        # boosted tautau (pairType 6) is not part of the split
+        try:
+            pair_type_index = combined_cat_input_names.index("pairType")
+            n_heldout_per_sample = [len(l) for l in labels_heldout]
+            offsets = np.cumsum([0] + n_heldout_per_sample)
+            sample_by_key = {sample.key: sample for sample in samples}
+            bw_by_key = dict(zip(loaded_sample_keys, batch_weights))
+            eval_sets = []
+            for i, key in enumerate(loaded_sample_keys):
+                category = sample_by_key[key].category
+                if heldout_eval_categories is not None and category not in heldout_eval_categories:
+                    continue
+                sl = slice(offsets[i], offsets[i + 1])
+                eval_sets.append({
+                    "key": key,
+                    "category": category,
+                    "label": sample_labels[key],
+                    "yield": yield_factors[key],
+                    "batch_weight": bw_by_key[key],
+                    "scores": y_pred[sl],
+                    "pair_type": x_cat_heldout[sl, pair_type_index],
+                    "phys_w": phys_event_weights_heldout[i] if phys_event_weights_heldout is not None else None,
+                })
+            for key, extra in heldout_extra.items():
+                if not len(extra["cont"]):
+                    continue
+                eval_sets.append({
+                    "key": key,
+                    "category": extra["category"],
+                    "label": extra["label"],
+                    "yield": extra["yield"],
+                    "batch_weight": bw_by_key[extra["train_key"]],
+                    "scores": model.predict(
+                        {"cont_input": extra["cont"], "cat_input": extra["cat"]},
+                        batch_size=validation_batch_size or batch_size,
+                        verbose=0,
+                    ),
+                    "pair_type": extra["cat"][:, pair_type_index],
+                    "phys_w": extra["phys_w"],
+                })
+            write_heldout_categories(
+                model_path=model_path,
+                eval_sets=eval_sets,
+                class_names=ordered_class_names,
+                plot_node_outputs=plot_node_outputs,
+                bins=output_bins,
+            )
+        except Exception as e:
+            print("no per-category held-out outputs saved due to exception: ", e)
 
         if plot_roc:
             # one-vs-rest roc curves per class
             fig, ax = plt.subplots(figsize=(8, 6))
             colors = plt.get_cmap("tab10")
             for i in range(n_classes):
-                fpr, tpr, _ = roc_curve(y_true[:, i], y_pred[:, i], sample_weight=w_valid)
+                fpr, tpr, _ = roc_curve(y_true[:, i], y_pred[:, i], sample_weight=w_plot)
                 ax.plot(fpr, tpr, color=colors(i), lw=2, label=f"{ordered_class_names[i]} (AUC = {auc(fpr, tpr):.3f})")
             ax.plot([0, 1], [0, 1], color="gray", linestyle="--")
             ax.set_xlim([0.0, 1.0])
             ax.set_ylim([0.0, 1.05])
             ax.set_xlabel("False positive rate")
             ax.set_ylabel("True positive rate")
-            ax.set_title("ROC curves (one vs. rest, validation)")
+            ax.set_title("ROC curves (one vs. rest, held-out fold)")
             ax.legend(loc="lower right")
             save_fig(fig, "roc.png")
 
         if plot_cm:
-            print("\nclassification report (validation, weighted):\n")
+            print("\nclassification report (held-out fold, weighted):\n")
             print(classification_report(
                 y_true_classes,
                 y_pred_classes,
                 labels=range(n_classes),
                 target_names=ordered_class_names,
-                sample_weight=w_valid,
+                sample_weight=w_plot,
                 zero_division=0,
             ))
             conf_matrix = confusion_matrix(
-                y_true_classes, y_pred_classes, labels=range(n_classes), sample_weight=w_valid,
+                y_true_classes, y_pred_classes, labels=range(n_classes), sample_weight=w_plot,
             ).astype(float)
             for axis, norm_name in [(1, "row"), (0, "col")]:
                 norm = conf_matrix.sum(axis=axis, keepdims=True)
@@ -1162,7 +1397,7 @@ def train(
                 )
                 ax.set_xlabel("Predicted label")
                 ax.set_ylabel("True label")
-                ax.set_title(f"Confusion matrix ({'rows' if axis == 1 else 'columns'} normalized)")
+                ax.set_title(f"Confusion matrix ({'rows' if axis == 1 else 'columns'} normalized, held-out fold)")
                 save_fig(fig, f"confusion_matrix_{norm_name}_normalized.png")
 
         if plot_loss:
@@ -1178,14 +1413,14 @@ def train(
             except Exception as e:
                 print("no loss plot saved due to exception: ", e)
 
-    # create shap plots (permutation importance) on a random subset of validation events
+    # create shap plots (permutation importance) on a random subset of held-out events
     if not skip_shap_plots:
         import shap
 
         rng = np.random.default_rng(seed)
-        idx = rng.choice(len(x_cont_valid), size=min(n_shap_events, len(x_cont_valid)), replace=False)
-        n_cont = x_cont_valid.shape[1]
-        x_shap = np.hstack([x_cont_valid[idx], x_cat_valid[idx].astype(np.float32)])
+        idx = rng.choice(len(x_cont_heldout), size=min(n_shap_events, len(x_cont_heldout)), replace=False)
+        n_cont = x_cont_heldout.shape[1]
+        x_shap = np.hstack([x_cont_heldout[idx], x_cat_heldout[idx].astype(np.float32)])
         feature_names = combined_cont_input_names + combined_cat_input_names
 
         def caller(x):
@@ -1206,6 +1441,138 @@ def train(
 
 # functional model builder for later use with hyperparameter optimization tools
 # via https://www.tensorflow.org/tutorials/keras/keras_tuner
+
+def write_heldout_categories(
+    model_path: str,
+    eval_sets: list[dict[str, Any]],
+    class_names: list[str],
+    plot_node_outputs,
+    bins: np.ndarray,
+) -> None:
+    """
+    Writes the held-out predictions per category x channel, see the comment at the call in train(). *eval_sets* has one
+    entry per sample and category with its key, category, label, yield (all folds, all channels), batch weight (of
+    the corresponding training sample) and, per held-out event, the scores, pairType and genWeight * puWeight
+    (or None). Weights:
+        w_comp  batch weight / number of held-out events of the sample (class composition seen in the training)
+        w_phys  yield * genWeight * puWeight / their sum over the held-out events of the sample, so that the held-out
+                events of a sample add up to its full yield and each channel receives its weighted share; without
+                per-event weights (old caches), the yield is shared uniformly
+    """
+    channel_names = {0: "mutau", 1: "etau", 2: "tautau"}
+    if not eval_sets:
+        print("no held-out events in the evaluation categories")
+        return
+    keys = [e["key"] for e in eval_sets]
+    n_per_sample = np.array([len(e["scores"]) for e in eval_sets], dtype=np.int64)
+    event_sample = np.repeat(np.arange(len(eval_sets)), n_per_sample)
+    event_category = np.array([e["category"] for e in eval_sets])[event_sample]
+    scores = np.concatenate([e["scores"] for e in eval_sets]).astype(np.float32)
+    pair_type = np.concatenate([e["pair_type"] for e in eval_sets])
+    sample_labels = np.array([e["label"] for e in eval_sets], dtype=np.int8)
+    true_classes = sample_labels[event_sample]
+    yields = np.array([e["yield"] for e in eval_sets], dtype=np.float64)
+    bw = np.array([e["batch_weight"] for e in eval_sets], dtype=np.float64)
+    w_comp = (bw / np.maximum(n_per_sample, 1) * n_per_sample.sum() / bw.sum())[event_sample]
+    w_phys = np.concatenate([
+        (e["yield"] * e["phys_w"] / (e["phys_w"].sum() or 1.0)) if e["phys_w"] is not None else
+        np.full(len(e["scores"]), e["yield"] / max(len(e["scores"]), 1))
+        for e in eval_sets
+    ])
+
+    # for the expected events, only the SM HH samples (kl=1) are used for the HH class (if present), as summing the
+    # kl benchmarks is not physical
+    hh_label = class_names.index("HH")
+    sm_hh = [i for i, k in enumerate(keys) if sample_labels[i] == hh_label and "kl_1_kt_1_c2_0" in k]
+    w_phys_plot = w_phys.copy()
+    if sm_hh:
+        other_hh = [i for i, k in enumerate(keys) if sample_labels[i] == hh_label and i not in sm_hh]
+        w_phys_plot[np.isin(event_sample, other_hh)] = 0.0
+
+    with open(os.path.join(model_path, "meta.json")) as f:
+        meta = json.load(f)
+
+    cat_dir = os.path.join(model_path, "heldout_categories")
+    os.makedirs(cat_dir, exist_ok=True)
+    categories = sorted(set(event_category.tolist()))
+    channels = [pt for pt in channel_names if (pair_type == pt).any()]
+    subsets = {}
+    for category in categories:
+        for pt in channels:
+            m = (event_category == category) & (pair_type == pt)
+            if not m.any():
+                continue
+            name = f"{category}_{channel_names[pt]}"
+            sub_dir = os.path.join(cat_dir, name)
+            os.makedirs(sub_dir, exist_ok=True)
+            np.savez_compressed(
+                os.path.join(sub_dir, "heldout_predictions.npz"),
+                scores=scores[m],
+                label=true_classes[m],
+                sample=event_sample[m].astype(np.int16),
+                w_comp=w_comp[m].astype(np.float32),
+                w_phys=w_phys[m].astype(np.float32),
+                sample_keys=np.array(keys),
+                sample_labels=sample_labels,
+                yields=yields,
+                batch_weights=bw,
+                class_names=np.array(class_names),
+            )
+            sub_meta = dict(meta)
+            sub_meta["training_selections"] = meta.get("selections")
+            sub_meta["selections"] = {year: f"(pairType == {pt})" for year in (meta.get("selections") or {"all": 0})}
+            sub_meta["note"] = (
+                f"held-out fold, events of category {category} passing the training selection with pairType == {pt}; "
+                "'selections' only marks the channel, the training selection is in 'training_selections'"
+            )
+            with open(os.path.join(sub_dir, "meta.json"), "w") as f:
+                json.dump(sub_meta, f, indent=4)
+            plot_node_outputs(scores[m], true_classes[m], w_comp[m], sub_dir, f"held-out fold, {name}")
+            subsets[(category, pt)] = m
+            print(f"held-out {name}: {int(m.sum())} events")
+
+    if not subsets:
+        return
+
+    # comparison of the HH node, rows = categories, columns = channels
+    colors = plt.get_cmap("tab10")
+    for kind in ["shapes", "expected"]:
+        fig, axes = plt.subplots(
+            len(categories), len(channels), figsize=(5.5 * len(channels), 4.2 * len(categories)),
+            squeeze=False, sharex=True, sharey=True,
+        )
+        for r, category in enumerate(categories):
+            for c, pt in enumerate(channels):
+                ax = axes[r, c]
+                ax.set_title(f"{category}, {channel_names[pt]}")
+                m_sub = subsets.get((category, pt))
+                if m_sub is None:
+                    continue
+                for j in range(len(class_names)):
+                    m = m_sub & (true_classes == j)
+                    if not m.any():
+                        continue
+                    if kind == "shapes":
+                        ax.hist(
+                            scores[m, hh_label], bins=bins, weights=w_comp[m], density=True, histtype="step", lw=2,
+                            color=colors(j), label=f"true {class_names[j]}",
+                        )
+                    else:
+                        h, _ = np.histogram(scores[m, hh_label], bins=bins, weights=w_phys_plot[m])
+                        ax.stairs(h, bins, lw=2, color=colors(j), label=f"true {class_names[j]} ({h.sum():.3g})")
+                ax.set_yscale("log")
+                ax.legend(fontsize=8)
+                if r == len(categories) - 1:
+                    ax.set_xlabel("HH output")
+                if c == 0:
+                    ax.set_ylabel("Normalized events" if kind == "shapes" else "Expected events")
+        hh_note = " (HH: kl=1 only)" if (kind == "expected" and sm_hh) else ""
+        fig.suptitle(f"HH node per category and channel, held-out fold, {kind}{hh_note}")
+        fig.tight_layout()
+        fig.savefig(os.path.join(cat_dir, f"HH_node_comparison_{kind}.png"))
+        plt.close(fig)
+
+
 def create_model(
     *,
     dnn_cont_input_indices: list[int],

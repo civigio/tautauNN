@@ -31,8 +31,8 @@ class TrainingParameters(Task):
     )
     units = law.CSVParameter(
         cls=luigi.IntParameter,
-        default=8 * (128,),
-        description="number of units per layer; default: 128,128,128,128,128,128,128,128",
+        default=(128, 128, 256, 256, 256, 128, 128),
+        description="number of units per layer; default: 128,128,256,256,256,128,128",
         brace_expand=True,
     )
     connection_type = luigi.ChoiceParameter(
@@ -45,12 +45,12 @@ class TrainingParameters(Task):
         description="activation function; default: elu",
     )
     l2_norm = luigi.FloatParameter(
-        default=50.0,
-        description="weight-normalized l2 regularization; default: 50.0",
+        default=500.0,
+        description="weight-normalized l2 regularization; default: 500.0",
     )
     dropout_rate = luigi.FloatParameter(
-        default=0.0,
-        description="dropout percentage; default: 0.0",
+        default=0.3,
+        description="dropout percentage; default: 0.3",
     )
     batch_norm = luigi.BoolParameter(
         default=True,
@@ -74,8 +74,8 @@ class TrainingParameters(Task):
         description="non-improving steps before reducing learning rate; default: 10",
     )
     early_stopping_patience = luigi.IntParameter(
-        default=15,
-        description="non-improving steps before stopping training; default: 15",
+        default=50,
+        description="non-improving steps before stopping training; default: 50",
     )
     cycle_lr = luigi.BoolParameter(
         default=False,
@@ -206,11 +206,11 @@ class Training(TrainingParameters):
             "meta": model_dir.child("meta.json", type="f"),
         }
 
-    @law.decorator.safe_output
-    def run(self):
-        # load the training function
-        from tautaunn.train_combined import train
-
+    def get_train_kwargs(self) -> dict[str, Any]:
+        """
+        Returns the keyword arguments of train_combined.train() for this task (also used by
+        scripts/condor/prepare_cache.py, so that the prepare jobs write exactly the cache the training reads).
+        """
         # prepare samples to use and corresponding class names
         class_names: dict[int, str] = {}
         samples: list[cfg.Sample] = []
@@ -297,8 +297,15 @@ class Training(TrainingParameters):
             },
         )
 
+        return train_kwargs
+
+    @law.decorator.safe_output
+    def run(self):
+        # load the training function
+        from tautaunn.train_combined import train
+
         # run the training
-        ret = train(**train_kwargs)
+        ret = train(**self.get_train_kwargs())
         if ret is None:
             raise Exception("training did not provide a model, probably due to manual stop (ctrl+c)")
 

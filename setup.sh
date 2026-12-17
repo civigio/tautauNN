@@ -26,8 +26,9 @@ action() {
         return 1
     fi
 
-    # in jobs, TN_DIR is the job sandbox, so software and store must be the ones of the submitting
-    # session, forwarded by remote_bootstrap.sh
+    # in batch jobs (TN_REMOTE_ENV set, see scripts/condor/submit.py), TN_DIR is a code snapshot in the job sandbox,
+    # so software and store must be the ones of the submitting session, forwarded by the job script; nothing is
+    # installed and law keeps no worker alive
     if ${remote_env} && { [ -z "${TN_CONDA_DIR}" ] || [ -z "${TN_STORE_DIR}" ]; }; then
         >&2 echo "remote env '${TN_REMOTE_ENV}': TN_CONDA_DIR / TN_STORE_DIR were not forwarded to the job"
         return 1
@@ -58,7 +59,6 @@ action() {
     export TN_STORE_DIR="${TN_STORE_DIR:-${TN_DATA_DIR}/store}"
     export TN_SOFTWARE_DIR="${TN_SOFTWARE_DIR:-${TN_DATA_DIR}/software}"
     export TN_CONDA_DIR="${TN_CONDA_DIR:-${TN_SOFTWARE_DIR}/conda}"
-    export TN_JOB_DIR="${TN_JOB_DIR:-${TN_DATA_DIR}/jobs}"
 
     # location of trained tau regression models (optional pre-network, see config.regression_sets)
     export TN_REG_MODEL_DIR="${TN_REG_MODEL_DIR:-${TN_DATA_DIR}/reg_models}"
@@ -67,8 +67,6 @@ action() {
     export TN_SCHEDULER_HOST="${TN_SCHEDULER_HOST:-${host_name}}"
     export TN_SCHEDULER_PORT="8088"
     export TN_WORKER_KEEP_ALIVE="${TN_WORKER_KEEP_ALIVE:-${local_env}}"
-
-    export TN_HTCONDOR_FLAVOR="${TN_HTCONDOR_FLAVOR:-cern}"
 
 
     #
