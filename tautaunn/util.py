@@ -279,6 +279,7 @@ def create_model_name(*, model_name=None, model_prefix=None, model_suffix=None, 
         add("rs", "regression_set")
         add("lb", "lbn_set")
         add("bw", "background_weight")
+        add("cw", "class_weights")
         add("fi", "fold_index")
         add("fi", "fold_indices")
         add("sd", "seed")

@@ -40,6 +40,7 @@ from tautaunn.config import (
 )
 from tautaunn.lbn import LBNLayer, LBNInputSelection
 from tautaunn.score_ratio import score_ratio_table, format_score_ratio_table, format_ratio
+from tautaunn.official_comparison import OFFICIAL_NODES, compare_official_eval_sets
 
 this_dir = os.path.dirname(os.path.realpath(__file__))
 
@@ -172,6 +173,9 @@ def train(
     plot_roc: bool = True,
     # whether to plot confusion matrix
     plot_cm: bool = True,
+    # whether to compare the HH score with the official network score stored in the skims (OFFICIAL_NODES, read in
+    # addition, so the skims must have them) on the held-out fold, written to <model>/official_comparison/
+    compare_official: bool = True,
     # whether to save history
     save_history: bool = True,
     # additional information stored in meta.json under "task" (e.g. names of the sets used by the law task)
@@ -299,6 +303,9 @@ def train(
             columns_to_read |= set(re.findall(r"[a-zA-Z_][\w_]*", selection_str))
     # extra columns
     columns_to_read |= set(extra_columns)
+    # official network scores, only kept for the held-out fold (not inputs of the network)
+    if compare_official:
+        columns_to_read |= set(OFFICIAL_NODES)
     # expand dynamic columns, keeping track of those that are needed
     all_dyn_names = set(dynamic_columns)
     dyn_names = set()
@@ -322,6 +329,8 @@ def train(
     # per-event genWeight * puWeight of the held-out fold, for the expected events per category and channel (None when
     # loaded from a cache written before they were stored, then the sample yield is shared uniformly among its events)
     phys_event_weights_heldout: list[np.ndarray] | None = []
+    # official network scores (OFFICIAL_NODES) of the held-out fold, per sample (None when not compared)
+    official_heldout: list[np.ndarray] | None = [] if compare_official else None
 
     # keep track of yield factors per sample key
     yield_factors: dict[str, float] = {}
@@ -340,7 +349,9 @@ def train(
     if cache_dir:
         cache_key = [
             "v4",  # bump to invalidate existing caches after format changes
-            tuple(sample.hash_values for sample in samples),
+            # loss weights are applied after loading, so they are not part of the cache (unit weights give the same
+            # key as caches written before, when the loss weight was stored in the cache)
+            tuple(replace(sample, loss_weight=1.0).hash_values for sample in samples),
             tuple(precounter_versions[year] for year in sorted(years)),
             tuple(luminosities[year] for year in sorted(years)),
             sorted(cross_sections.items()),
@@ -383,6 +394,9 @@ def train(
             ) = cache_data[:14]
             # optional item, missing in caches written before
             phys_event_weights_heldout = cache_data[14] if len(cache_data) > 14 else None
+            # optional item, missing in caches written before (the cache key contains the columns to read, so a cache
+            # of a training with compare_official always has it)
+            official_heldout = cache_data[15] if len(cache_data) > 15 else None
             if phys_event_weights_heldout is None:
                 print("cache has no per-event weights of the held-out fold, the expected events per category and "
                       "channel share each sample yield uniformly among its held-out events")
@@ -460,7 +474,7 @@ def train(
             labels_train.append(labels[train_indices])
             labels_valid.append(labels[valid_indices])
 
-            event_weights = np.array([sample.loss_weight] * len(rec), dtype="float32")
+            event_weights = np.ones(len(rec), dtype="float32")
             event_weights_train.append(event_weights[train_indices][..., None])
             event_weights_valid.append(event_weights[valid_indices][..., None])
 
@@ -473,6 +487,8 @@ def train(
             phys_event_weights_heldout.append(
                 (rec["puWeight"].astype(np.float64) * rec["genWeight"].astype(np.float64))[heldout_indices],
             )
+            if official_heldout is not None:
+                official_heldout.append(flatten_rec(rec[OFFICIAL_NODES][heldout_indices], np.float32))
 
             # store the expected yield of the sample in this category for later use:
             # lumi * xsec * sum(selected weights) / sum(generated weights), where xsec defaults to the generator
@@ -504,8 +520,17 @@ def train(
                 labels_heldout,
                 event_weights_heldout,
                 phys_event_weights_heldout,
+                official_heldout,
             )
             atomic_pickle_dump(cache_data, cache_file)
+
+    # apply the loss weights of the samples (the cached event weights are 1)
+    loss_weights = {sample.key: sample.loss_weight for sample in samples}
+    for i, key in enumerate(loaded_sample_keys):
+        if loss_weights[key] != 1.0:
+            event_weights_train[i] = event_weights_train[i] * loss_weights[key]
+            event_weights_valid[i] = event_weights_valid[i] * loss_weights[key]
+            event_weights_heldout[i] = event_weights_heldout[i] * loss_weights[key]
 
     # held-out fold of the training samples in evaluation categories they were not trained in (e.g. res1b and res2b
     # for a training on baseline_bResolved); the fold only depends on the event number, so these events are unseen
@@ -525,7 +550,7 @@ def train(
         extra_cache_file = None
         if cache_dir:
             extra_hash = hashlib.sha256(str([
-                cache_key, [(s.hash_values, k) for s, k in eval_extra_samples],
+                cache_key, [(replace(s, loss_weight=1.0).hash_values, k) for s, k in eval_extra_samples],
             ]).encode("utf-8")).hexdigest()[:10]
             extra_cache_file = os.path.join(cache_dir, f"heldout_extra_{extra_hash}.pkl")
         if extra_cache_file and os.path.exists(extra_cache_file):
@@ -573,6 +598,9 @@ def train(
                     "cont": cont[finite],
                     "cat": cat[finite],
                     "phys_w": w[held][finite],
+                    "official": (
+                        flatten_rec(rec[held][OFFICIAL_NODES], np.float32)[finite] if compare_official else None
+                    ),
                 }
                 del rec
             if extra_cache_file:
@@ -606,14 +634,14 @@ def train(
 
     # print the composition
     rows = [
-        [key, sample_labels[key], len(ew_t), len(ew_v), len(ew_h), f"{yield_factors[key]:.4g}", f"{bw:.4f}"]
+        [key, sample_labels[key], len(ew_t), len(ew_v), len(ew_h), f"{yield_factors[key]:.4g}", f"{bw:.4f}", f"{loss_weights[key]:.4g}"]
         for key, ew_t, ew_v, ew_h, bw in zip(
             loaded_sample_keys, event_weights_train, event_weights_valid, event_weights_heldout, batch_weights,
         )
     ]
     print(tabulate(
         rows,
-        headers=["Sample", "Label", "train", "valid", "heldout", "Yield", "Batch weight"],
+        headers=["Sample", "Label", "train", "valid", "heldout", "Yield", "Batch weight", "Loss weight"],
         tablefmt="github",
     ))
 
@@ -1159,6 +1187,7 @@ def train(
                         "n_heldout": int(len(ew_h)),
                         "yield": float(yield_factors[key]),
                         "batch_weight": float(bw),
+                        "loss_weight": float(loss_weights[key]),
                     }
                     for key, ew_t, ew_v, ew_h, bw in zip(
                         loaded_sample_keys, event_weights_train, event_weights_valid, event_weights_heldout,
@@ -1352,6 +1381,7 @@ def train(
                     "scores": y_pred[sl],
                     "pair_type": x_cat_heldout[sl, pair_type_index],
                     "phys_w": phys_event_weights_heldout[i] if phys_event_weights_heldout is not None else None,
+                    "official": official_heldout[i] if official_heldout is not None else None,
                 })
             for key, extra in heldout_extra.items():
                 if not len(extra["cont"]):
@@ -1369,6 +1399,7 @@ def train(
                     ),
                     "pair_type": extra["cat"][:, pair_type_index],
                     "phys_w": extra["phys_w"],
+                    "official": extra.get("official"),
                 })
             category_ratios = write_heldout_categories(
                 model_path=model_path,
@@ -1380,6 +1411,18 @@ def train(
             )
             if hh_ratio is not None and category_ratios:
                 hh_ratio["categories"] = category_ratios
+
+            # comparison with the official network score on the same events (inclusive and per category x channel)
+            if compare_official:
+                try:
+                    compare_official_eval_sets(
+                        os.path.join(model_path, "official_comparison"),
+                        eval_sets,
+                        ordered_class_names,
+                        header=[f"model: {model_name}", f"held-out fold {fold_index} of {n_folds}"],
+                    )
+                except Exception as e:
+                    print("no official comparison saved due to exception: ", e)
         except Exception as e:
             print("no per-category held-out outputs saved due to exception: ", e)
 

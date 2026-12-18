@@ -85,6 +85,12 @@ class TrainingParameters(Task):
         default=1.0,
         description="relative weight of background classes; default: 1.0",
     )
+    class_weights = law.CSVParameter(
+        default=(),
+        description="comma-separated loss weights per class name of the label set, e.g. 'HH:2' or 'HH:2,DY:1.5'; "
+        "multiplied to the event weights in the loss (on top of background_weight), the batch composition is not "
+        "changed; classes not given keep 1; default: empty",
+    )
     fold = luigi.IntParameter(
         default=0,
         description="number of the fold to train for; default: 0",
@@ -144,6 +150,13 @@ class TrainingParameters(Task):
         significant=False,
         description="skip tensorboard logging; default: False",
     )
+    skip_official_comparison = luigi.BoolParameter(
+        default=False,
+        significant=False,
+        description="skip the comparison with the official network score of the skims (dnn_HHbbtt_*) on the "
+        "held-out fold, written to <model>/official_comparison/; needed for skims without these branches; "
+        "default: False",
+    )
     n_folds = 5
 
     def __init__(self, *args, **kwargs) -> None:
@@ -187,6 +200,8 @@ class TrainingParameters(Task):
             kwargs["lbn_set"] = self.lbn_set
         if self.background_weight != 1.0:
             kwargs["background_weight"] = self.background_weight
+        if (class_weights := self.get_class_weights()):
+            kwargs["class_weights"] = "-".join(f"{name}{w:g}" for name, w in class_weights.items())
         if self.cycle_lr:
             kwargs["cycle_lr"] = self.cycle_lr
 
@@ -194,6 +209,24 @@ class TrainingParameters(Task):
 
     def get_model_name(self) -> str:
         return create_model_name(**self.get_model_name_kwargs())
+
+    def get_class_weights(self) -> dict[str, float]:
+        """
+        Parses the class_weights parameter into a dict class name -> loss weight (in the order of the label set,
+        weights of 1 dropped).
+        """
+        given: dict[str, float] = {}
+        for entry in self.class_weights:
+            name, sep, weight = entry.partition(":")
+            if not sep:
+                raise ValueError(f"class_weights entry '{entry}' is not of the form NAME:WEIGHT")
+            given[name.strip()] = float(weight)
+        names = [data["name"] for data in cfg.label_sets[self.label_set].values()]
+        if (unknown := set(given) - set(names)):
+            raise ValueError(f"class_weights for unknown classes {sorted(unknown)}, label set {self.label_set} has {names}")
+        if any(w <= 0 for w in given.values()):
+            raise ValueError(f"class_weights must be positive, got {given}")
+        return {name: given[name] for name in names if given.get(name, 1.0) != 1.0}
 
 
 class Training(TrainingParameters):
@@ -215,9 +248,10 @@ class Training(TrainingParameters):
         class_names: dict[int, str] = {}
         samples: list[cfg.Sample] = []
         assigned: dict[cfg.Sample, int] = {}
+        class_weights = self.get_class_weights()
         for label, data in cfg.label_sets[self.label_set].items():
             class_names[label] = data["name"]
-            loss_weight = 1.0 if label == 0 else self.background_weight
+            loss_weight = (1.0 if label == 0 else self.background_weight) * class_weights.get(data["name"], 1.0)
             for sample in cfg.sample_sets[self.sample_set]:
                 if any(match(sample.name, pattern) for pattern in data["sample_patterns"]):
                     if sample in assigned:
@@ -278,6 +312,7 @@ class Training(TrainingParameters):
             validation_fraction=0.25,
             seed=self.seed,
             skip_shap_plots=True,
+            compare_official=not self.skip_official_comparison,
             extra_meta={
                 "version": self.version,
                 "sample_set": self.sample_set,
@@ -294,6 +329,7 @@ class Training(TrainingParameters):
                 "learning_rate_patience": self.learning_rate_patience,
                 "early_stopping_patience": self.early_stopping_patience,
                 "background_weight": self.background_weight,
+                "class_weights": self.get_class_weights(),
             },
         )
 

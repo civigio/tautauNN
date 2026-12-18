@@ -67,7 +67,8 @@ excluded_parts = {"__pycache__", ".git", "data", ".law"}
 # only change how the samples are split, so trainings of all folds and seeds share one prepare job
 dataset_params = [
     "sample_set", "label_set", "selection_set", "cont_feature_set", "cat_feature_set", "lbn_set", "regression_set",
-    "background_weight",
+    "skip_official_comparison",  # changes the columns read, so the cache (loss weights, i.e. background_weight
+    # and class_weights, are applied after loading and do not change the cache)
 ]
 
 # environment of the submitting session that is forwarded to the jobs (the optional ones only when set)

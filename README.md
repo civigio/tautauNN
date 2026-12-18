@@ -84,12 +84,14 @@ requirements.txt              pinned Python dependencies
 scripts/compact_skims.py      copy and re-cluster merged skims
 scripts/validate_inputs.py    check the network inputs of a sample set before a training
 scripts/plot_outputs.py       re-binning of an output node (e.g. with the datacard bin edges) and yield tables
+scripts/compare_official_score.py  official network score vs ours on the held-out fold, for models trained before
 scripts/publish_training.py   publish the plots of trainings on the personal website (pages in web/)
 scripts/condor/               submission of training campaigns to HTCondor (submit.py, job_helper.py, campaigns/)
 tautaunn/
     config.py                 eras, samples, labels, features, selections, LBN and regression settings
     util.py                   sample loading and normalization, dynamic columns, helpers
     train_combined.py         classifier training (data loading, weighting, model, fit, plots, saving)
+    official_comparison.py    comparison with the official network score (training outputs and script)
     multi_dataset.py          batch composition across samples
     lbn.py                    Lorentz Boost Network layer
     tf_util.py                callbacks, metrics, embedding and other TF helpers
@@ -200,6 +202,15 @@ The output directory `$TN_STORE_DIR/Training/<version>/<model_name>/` contains:
   held-out fold of the same samples in res1b and res2b is loaded in addition (the fold depends only on the event
   number, so these events are unseen as well) and cached in `heldout_extra_<hash>.pkl`; the categories are set by
   `heldout_eval_categories` in `train_combined.py`.
+- `official_comparison/`: our HH score compared with the official network score stored in the skims
+  (`dnn_HHbbtt_HH/TT/DY`) on the same held-out events, i.e. those of `heldout_categories/`: both HH scores per true
+  class (`HH_score_<class>.png`, `HH_score_all.png`), our score against the official one (`HH_score_2d_<class>.png`),
+  the confusion matrix of the official network made as ours (`confusion_matrix_official_{row,col}_normalized.png`,
+  true classes x HH/TT/DY) and `summary.txt` (correlation of the two scores, background left at fixed signal
+  efficiencies for each score and a 50/50 mix, the confusion matrix as numbers), inclusive and per category and
+  channel in `<category>_<channel>/` (code in `tautaunn/official_comparison.py`). The official columns are read with
+  the others; skip with `--skip-official-comparison` for skims without them. For models trained before, the same
+  outputs come from `scripts/compare_official_score.py <model_dir>`.
 
 **Re-binning.** `scripts/plot_outputs.py` (numpy and matplotlib only) bins one node with given edges, or with the bin
 edges of the prefit datacards for a category and channel (`--preset`), prints the content of every bin per class for
